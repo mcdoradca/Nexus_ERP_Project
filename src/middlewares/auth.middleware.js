@@ -2,7 +2,7 @@ const jwt = require('jsonwebtoken');
 const prisma = require('../core/prisma');
 const { issueUserToken } = require('../modules/auth/auth.service');
 
-const SLIDING_REFRESH_THRESHOLD_SEC = Number(process.env.JWT_SLIDING_REFRESH_THRESHOLD_SEC) || (12 * 3600);
+const SLIDING_REFRESH_THRESHOLD_SEC = Number(process.env.JWT_SLIDING_REFRESH_THRESHOLD_SEC) || (3 * 24 * 3600);
 
 function sendSessionAuthError(res, code, message) {
     if (typeof res.setHeader === 'function') {

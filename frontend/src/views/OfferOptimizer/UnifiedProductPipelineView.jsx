@@ -488,6 +488,7 @@ export const UnifiedProductPipelineView = ({
     };
     // Ładowanie marek oraz podłączonych kont BaseLinker / Allegro / Von Halsky klienta
     useEffect(() => {
+        if (!token) return;
         axios.get(`${API_URL}/api/brands`, { headers: { Authorization: `Bearer ${token}` } })
             .then(res => setBrands(res.data))
             .catch(err => console.error("Błąd ładowania marek", err));
@@ -642,6 +643,8 @@ export const UnifiedProductPipelineView = ({
             }
             return;
         }
+
+        if (!token) return;
 
         axios.get(`${API_URL}/api/products/${editingProduct}`, { headers: { Authorization: `Bearer ${token}` } })
             .then(res => {

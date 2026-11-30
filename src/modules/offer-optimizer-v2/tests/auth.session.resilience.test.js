@@ -6,7 +6,7 @@ const jwt = require('jsonwebtoken');
 
 const authService = require('../../auth/auth.service');
 const authController = require('../../auth/auth.controller');
-const { createAuthenticateToken } = require('../../../middlewares/auth.middleware');
+const { createAuthenticateToken, SLIDING_REFRESH_THRESHOLD_SEC } = require('../../../middlewares/auth.middleware');
 
 const TEST_SECRET = 'nexus-unit-test-jwt-secret-key-32bytes';
 
@@ -211,14 +211,16 @@ test('ADR-0207: frontend authSession.js — izolacja zakresu 401 i proaktywne od
         response: { status: 500, data: { error: 'Server error' }, headers: {} }
     }), false);
 
-    // 3. Sprawdzanie progu odświeżania JWT (< 4h)
+    // 3. Sprawdzanie progu odświeżania JWT (< 24h)
     const nowSec = Math.floor(Date.now() / 1000);
     const tok2h = jwt.sign({ id: 'u1', exp: nowSec + (2 * 3600) }, TEST_SECRET);
     const tok10h = jwt.sign({ id: 'u1', exp: nowSec + (10 * 3600) }, TEST_SECRET);
+    const tok36h = jwt.sign({ id: 'u1', exp: nowSec + (36 * 3600) }, TEST_SECRET);
     const tokExpired = jwt.sign({ id: 'u1', exp: nowSec - 30 }, TEST_SECRET);
 
     assert.equal(authSession.shouldProactivelyRefreshToken(tok2h, nowSec * 1000), true);
-    assert.equal(authSession.shouldProactivelyRefreshToken(tok10h, nowSec * 1000), false);
+    assert.equal(authSession.shouldProactivelyRefreshToken(tok10h, nowSec * 1000), true);
+    assert.equal(authSession.shouldProactivelyRefreshToken(tok36h, nowSec * 1000), false);
     assert.equal(authSession.shouldProactivelyRefreshToken(tokExpired, nowSec * 1000), false);
     assert.equal(authSession.isTokenAlreadyExpired(tokExpired, nowSec * 1000), true);
     assert.equal(authSession.isTokenAlreadyExpired(tok2h, nowSec * 1000), false);
@@ -228,4 +230,153 @@ test('ADR-0207: frontend authSession.js — izolacja zakresu 401 i proaktywne od
         getItem: (k) => (k === 'aps_token' ? 'active-aps-jwt' : (k === 'token' ? 'stale-legacy-jwt' : null))
     };
     assert.equal(authSession.getActiveAuthToken(mockStorage), 'active-aps-jwt');
+});
+
+test('ADR-0208: 7d TTL, 3d sliding refresh, startup expiry guard, czyszczenie legacy token i ochrona przed spóźnionym 401', async () => {
+    const prevSecret = process.env.JWT_SECRET;
+    const prevExpiresIn = process.env.JWT_EXPIRES_IN;
+    process.env.JWT_SECRET = TEST_SECRET;
+    delete process.env.JWT_EXPIRES_IN;
+
+    try {
+        const sampleUser = {
+            id: 'user-208',
+            name: 'Jan Weekendowy',
+            role: 'ADMIN',
+            group: 'ZARZĄD',
+            department: 'ECOMMERCE',
+            color: 'bg-indigo-500'
+        };
+
+        // 1. Domyślny TTL 7d
+        assert.equal(authService.DEFAULT_JWT_EXPIRES_IN, '7d');
+        const issuedDefault = authService.issueUserToken(sampleUser);
+        const decodedDefault = jwt.verify(issuedDefault, TEST_SECRET);
+        assert.equal(decodedDefault.exp - decodedDefault.iat, 7 * 24 * 3600);
+
+        // 2. Domyślny próg sliding refresh 3d w createAuthenticateToken
+        if (!process.env.JWT_SLIDING_REFRESH_THRESHOLD_SEC) {
+            assert.equal(SLIDING_REFRESH_THRESHOLD_SEC, 3 * 24 * 3600);
+        }
+        const mockPrisma = {
+            user: {
+                findUnique: async ({ where }) => (where.id === 'user-208' ? sampleUser : null)
+            }
+        };
+        const defaultThresholdMiddleware = createAuthenticateToken({
+            prismaClient: mockPrisma,
+            getSecret: () => TEST_SECRET,
+            issueToken: (user) => authService.issueUserToken(user, { secret: TEST_SECRET })
+        });
+
+        // 2d pozostałe (< 3d) -> rotuje token
+        const tok2d = jwt.sign({ id: 'user-208' }, TEST_SECRET, { expiresIn: '2d' });
+        const res2d = createMockRes();
+        let next2d = false;
+        await defaultThresholdMiddleware({ headers: { authorization: `Bearer ${tok2d}` }, query: {} }, res2d, () => { next2d = true; });
+        assert.equal(next2d, true);
+        const refreshed2d = res2d.getHeader('x-nexus-refreshed-token');
+        assert.ok(typeof refreshed2d === 'string' && refreshed2d.length > 20);
+
+        // 5d pozostałe (> 3d) -> brak rotacji
+        const tok5d = jwt.sign({ id: 'user-208' }, TEST_SECRET, { expiresIn: '5d' });
+        const res5d = createMockRes();
+        let next5d = false;
+        await defaultThresholdMiddleware({ headers: { authorization: `Bearer ${tok5d}` }, query: {} }, res5d, () => { next5d = true; });
+        assert.equal(next5d, true);
+        assert.equal(res5d.getHeader('x-nexus-refreshed-token'), undefined);
+
+        // 3. Frontend authSession — okno 24h, startup expiry guard, czyszczenie legacy tokena i stale 401
+        const moduleUrl = pathToFileURL(
+            path.resolve(__dirname, '../../../../frontend/src/utils/authSession.js')
+        ).href;
+        const authSession = await import(moduleUrl);
+
+        assert.equal(authSession.PROACTIVE_REFRESH_WINDOW_MS, 24 * 60 * 60 * 1000);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const tok12h = jwt.sign({ id: 'u1', exp: nowSec + (12 * 3600) }, TEST_SECRET);
+        const tok36h = jwt.sign({ id: 'u1', exp: nowSec + (36 * 3600) }, TEST_SECRET);
+        const tokExpired = jwt.sign({ id: 'u1', exp: nowSec - 60 }, TEST_SECRET);
+        assert.equal(authSession.shouldProactivelyRefreshToken(tok12h, nowSec * 1000), true);
+        assert.equal(authSession.shouldProactivelyRefreshToken(tok36h, nowSec * 1000), false);
+
+        const makeMemoryStorage = (initial = {}) => {
+            const map = new Map(Object.entries(initial));
+            return {
+                getItem: (k) => (map.has(k) ? map.get(k) : null),
+                setItem: (k, v) => map.set(k, String(v)),
+                removeItem: (k) => map.delete(k),
+                _map: map
+            };
+        };
+
+        // 4a. Przeterminowany aps_token na starcie -> zwraca null, czyści aps_token/token/aps_user, ZACHOWUJE aps_editing_product
+        const expiredStore = makeMemoryStorage({
+            aps_token: tokExpired,
+            token: 'legacy-token-to-purge',
+            aps_user: JSON.stringify({ id: 'user-208' }),
+            aps_editing_product: 'prod-123'
+        });
+        assert.equal(authSession.getValidStartupAuthToken(expiredStore, nowSec * 1000), null);
+        assert.equal(expiredStore.getItem('aps_token'), null);
+        assert.equal(expiredStore.getItem('token'), null);
+        assert.equal(expiredStore.getItem('aps_user'), null);
+        assert.equal(expiredStore.getItem('aps_editing_product'), 'prod-123');
+
+        // 4b. Ważny aps_token + stary token -> zwraca aps_token i usuwa legacy token
+        const validStoreWithLegacy = makeMemoryStorage({
+            aps_token: tok36h,
+            token: 'stale-legacy-token'
+        });
+        assert.equal(authSession.getValidStartupAuthToken(validStoreWithLegacy, nowSec * 1000), tok36h);
+        assert.equal(validStoreWithLegacy.getItem('aps_token'), tok36h);
+        assert.equal(validStoreWithLegacy.getItem('token'), null);
+
+        // 4c. Ważny legacy token bez aps_token -> migruje do aps_token i usuwa token
+        const legacyOnlyStore = makeMemoryStorage({
+            token: tok36h
+        });
+        assert.equal(authSession.getValidStartupAuthToken(legacyOnlyStore, nowSec * 1000), tok36h);
+        assert.equal(legacyOnlyStore.getItem('aps_token'), tok36h);
+        assert.equal(legacyOnlyStore.getItem('token'), null);
+
+        // 5. clearStoredAuthTokens czyści oba klucze
+        const clearStore = makeMemoryStorage({
+            aps_token: tok36h,
+            token: 'legacy-tok'
+        });
+        authSession.clearStoredAuthTokens(clearStore);
+        assert.equal(authSession.getActiveAuthToken(clearStore), null);
+        assert.equal(clearStore.getItem('aps_token'), null);
+        assert.equal(clearStore.getItem('token'), null);
+
+        // 6. extractBearerTokenFromHeaders i isStaleTokenAuthError
+        assert.equal(authSession.extractBearerTokenFromHeaders({ Authorization: 'Bearer old-tok' }), 'old-tok');
+        assert.equal(authSession.extractBearerTokenFromHeaders({ authorization: 'Bearer old-tok' }), 'old-tok');
+        assert.equal(authSession.extractBearerTokenFromHeaders({
+            get: (key) => (key === 'Authorization' ? 'Bearer axios-hdr-tok' : null)
+        }), 'axios-hdr-tok');
+        assert.equal(authSession.extractBearerTokenFromHeaders({}), null);
+
+        assert.equal(authSession.isStaleTokenAuthError({
+            config: { headers: { Authorization: 'Bearer old-tok' } }
+        }, 'new-tok'), true);
+        assert.equal(authSession.isStaleTokenAuthError({
+            config: { headers: { get: (k) => (k === 'Authorization' ? 'Bearer old-tok' : null) } }
+        }, 'new-tok'), true);
+        assert.equal(authSession.isStaleTokenAuthError({
+            config: { headers: { Authorization: 'Bearer new-tok' } }
+        }, 'new-tok'), false);
+        assert.equal(authSession.isStaleTokenAuthError({
+            config: { headers: {} }
+        }, 'new-tok'), false);
+        assert.equal(authSession.isStaleTokenAuthError({
+            config: { headers: { Authorization: 'Bearer old-tok' } }
+        }, null), false);
+    } finally {
+        if (prevSecret === undefined) delete process.env.JWT_SECRET;
+        else process.env.JWT_SECRET = prevSecret;
+        if (prevExpiresIn === undefined) delete process.env.JWT_EXPIRES_IN;
+        else process.env.JWT_EXPIRES_IN = prevExpiresIn;
+    }
 });

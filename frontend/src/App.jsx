@@ -34,18 +34,32 @@ import {
 } from 'lucide-react';
 
 import { getInitials, getDepartmentColor, describeBaselinkerError, describeAutofillError } from './utils';
-import { getActiveAuthToken, shouldProactivelyRefreshToken, isNexusSessionAuthError } from './utils/authSession';
+import {
+  getActiveAuthToken,
+  getValidStartupAuthToken,
+  clearStoredAuthTokens,
+  shouldProactivelyRefreshToken,
+  isNexusSessionAuthError,
+  isStaleTokenAuthError
+} from './utils/authSession';
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? window.location.origin : 'http://localhost:3001');
 
 function App() {
-  const [currentUser, setCurrentUser] = useState(JSON.parse(localStorage.getItem('aps_user')));
+  const [token, setToken] = useState(() => getValidStartupAuthToken());
+  const [currentUser, setCurrentUser] = useState(() => {
+    if (!token) return null;
+    try {
+      return JSON.parse(localStorage.getItem('aps_user'));
+    } catch {
+      return null;
+    }
+  });
   const [activeTab, setActiveTab] = useState(localStorage.getItem('aps_last_tab') || (currentUser?.role === 'ADMIN' ? 'kanban' : 'dashboard'));
   
   useEffect(() => {
       localStorage.setItem('aps_last_tab', activeTab);
   }, [activeTab]);
-  const [token, setToken] = useState(() => getActiveAuthToken());
   const tokenRef = useRef(token);
   const isLoggingOutRef = useRef(false);
   const isRefreshingTokenRef = useRef(false);
@@ -67,6 +81,7 @@ function App() {
     if (clean.length <= 20 || !tokenRef.current || isLoggingOutRef.current) return false;
     if (tokenRef.current === clean) return false;
     localStorage.setItem('aps_token', clean);
+    localStorage.removeItem('token');
     tokenRef.current = clean;
     axios.defaults.headers.common['Authorization'] = `Bearer ${clean}`;
     return true;
@@ -216,17 +231,25 @@ function App() {
       const wsId = activeWorkspaceIdRef.current || localStorage.getItem('nexus_workspace_id');
       if (wsId) {
         config.headers = config.headers || {};
-        if (!config.headers['X-Workspace-Id'] && !config.headers['x-workspace-id']) {
+        if (typeof config.headers.set === 'function') {
+          if (!config.headers.has('X-Workspace-Id')) {
+            config.headers.set('X-Workspace-Id', wsId);
+          }
+        } else if (!config.headers['X-Workspace-Id'] && !config.headers['x-workspace-id']) {
           config.headers['X-Workspace-Id'] = wsId;
         }
       }
       const reqUrl = String(config?.url || '');
       const isPublicOrLogin = reqUrl.includes('/api/auth/login') || reqUrl.includes('/api/public/');
-      if (!isPublicOrLogin) {
+      if (!isPublicOrLogin && !isLoggingOutRef.current) {
         const freshToken = tokenRef.current || getActiveAuthToken();
         if (freshToken) {
           config.headers = config.headers || {};
-          config.headers.Authorization = `Bearer ${freshToken}`;
+          if (typeof config.headers.set === 'function') {
+            config.headers.set('Authorization', `Bearer ${freshToken}`);
+          } else {
+            config.headers.Authorization = `Bearer ${freshToken}`;
+          }
         }
       }
       return config;
@@ -243,7 +266,7 @@ function App() {
           headers.set('X-Workspace-Id', wsId);
         }
         const isPublicOrLogin = rawUrl.includes('/api/auth/login') || rawUrl.includes('/api/public/');
-        if (!isPublicOrLogin) {
+        if (!isPublicOrLogin && !isLoggingOutRef.current) {
           const freshToken = tokenRef.current || getActiveAuthToken();
           if (freshToken && (headers.has('Authorization') || !rawUrl.includes('/api/auth/'))) {
             headers.set('Authorization', `Bearer ${freshToken}`);
@@ -427,6 +450,7 @@ function App() {
       }
       isLoggingOutRef.current = false;
       localStorage.setItem('aps_token', res.data.token);
+      localStorage.removeItem('token');
       localStorage.setItem('aps_user', JSON.stringify(res.data.user));
       tokenRef.current = res.data.token;
       axios.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
@@ -444,7 +468,7 @@ function App() {
     isLoggingOutRef.current = true;
     tokenRef.current = null;
     delete axios.defaults.headers.common['Authorization'];
-    localStorage.removeItem('aps_token');
+    clearStoredAuthTokens();
     localStorage.removeItem('aps_user');
     if (!keepEditing) {
       localStorage.removeItem('aps_editing_product');
@@ -466,9 +490,22 @@ function App() {
         return response;
       },
       (error) => {
-        if (isNexusSessionAuthError(error) && !isLoggingOutRef.current) {
+        if (isNexusSessionAuthError(error)) {
+          const activeToken = tokenRef.current;
+          if (!activeToken || isLoggingOutRef.current) {
+            return Promise.reject(error);
+          }
+          const authDiag = {
+            url: error?.config?.url,
+            code: error?.response?.data?.code,
+            error: error?.response?.data?.error
+          };
+          if (isStaleTokenAuthError(error, activeToken)) {
+            console.warn('[Axios Interceptor] Ignoruję spóźnione 401 ze starego tokena.', authDiag);
+            return Promise.reject(error);
+          }
           isLoggingOutRef.current = true;
-          console.warn('[Axios Interceptor] Wykryto wygasłą sesję (401). Automatyczne wylogowanie.');
+          console.warn('[Axios Interceptor] Wykryto wygasłą sesję (401). Automatyczne wylogowanie.', authDiag);
           handleLogout({ preserveEditingProduct: true });
         }
         return Promise.reject(error);

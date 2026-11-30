@@ -3,7 +3,7 @@ const jwt = require('jsonwebtoken');
 const prisma = require('../../core/prisma');
 const EventBus = require('../../core/EventBus');
 
-const DEFAULT_JWT_EXPIRES_IN = '24h';
+const DEFAULT_JWT_EXPIRES_IN = '7d';
 
 function getJwtSecret() {
     return process.env.JWT_SECRET;
@@ -67,6 +67,7 @@ async function loginUser(email, password) {
 }
 
 module.exports = {
+    DEFAULT_JWT_EXPIRES_IN,
     loginUser,
     issueUserToken,
     refreshUserSession,
