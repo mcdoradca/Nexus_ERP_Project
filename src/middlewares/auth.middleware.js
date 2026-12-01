@@ -15,6 +15,21 @@ function sendSessionAuthError(res, code, message) {
     });
 }
 
+function appendVaryHeader(res, value) {
+    if (!res || typeof res.setHeader !== 'function') return;
+    const existing = typeof res.getHeader === 'function' ? res.getHeader('Vary') : null;
+    const existingList = String(existing || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (existingList.some((v) => v.toLowerCase() === String(value).toLowerCase())) {
+        return;
+    }
+    if (typeof res.append === 'function') {
+        res.append('Vary', value);
+        return;
+    }
+    existingList.push(value);
+    res.setHeader('Vary', existingList.join(', '));
+}
+
 function createAuthenticateToken({
     prismaClient = prisma,
     issueToken = issueUserToken,
@@ -43,6 +58,13 @@ function createAuthenticateToken({
             }
 
             req.user = user;
+
+            if (authHeader && !res.headersSent && typeof res.setHeader === 'function') {
+                res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+                res.setHeader('Pragma', 'no-cache');
+                res.setHeader('Expires', '0');
+                appendVaryHeader(res, 'Authorization');
+            }
 
             if (authHeader && typeof decoded?.exp === 'number' && !res.headersSent) {
                 const remainingSec = decoded.exp - Math.floor(Date.now() / 1000);

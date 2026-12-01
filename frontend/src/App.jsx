@@ -39,6 +39,7 @@ import {
   getValidStartupAuthToken,
   clearStoredAuthTokens,
   shouldProactivelyRefreshToken,
+  shouldAcceptRefreshedToken,
   isNexusSessionAuthError,
   isStaleTokenAuthError,
   inspectJwtClaims
@@ -81,6 +82,15 @@ function App() {
     const clean = nextToken.trim();
     if (clean.length <= 20 || !tokenRef.current || isLoggingOutRef.current) return false;
     if (tokenRef.current === clean) return false;
+    if (!shouldAcceptRefreshedToken(clean, tokenRef.current)) {
+      const candClaims = inspectJwtClaims(clean);
+      const curClaims = inspectJwtClaims(tokenRef.current);
+      console.warn(`[Auth Refresh] Odrzucono przestarzały lub wygasły token z nagłówka/odpowiedzi. ${JSON.stringify({
+        candidateRemainingSec: candClaims?.remainingSec ?? null,
+        currentRemainingSec: curClaims?.remainingSec ?? null
+      })}`);
+      return false;
+    }
     localStorage.setItem('aps_token', clean);
     localStorage.removeItem('token');
     tokenRef.current = clean;

@@ -131,6 +131,27 @@ export function shouldProactivelyRefreshToken(
     return (expMs - nowMs) <= windowMs;
 }
 
+export function shouldAcceptRefreshedToken(candidateToken = '', currentToken = '', nowMs = Date.now()) {
+    if (typeof candidateToken !== 'string') return false;
+    const cleanCandidate = candidateToken.trim();
+    if (cleanCandidate.length <= 20) return false;
+    const cleanCurrent = typeof currentToken === 'string' ? currentToken.trim() : '';
+    if (cleanCurrent && cleanCandidate === cleanCurrent) return false;
+
+    const candidateExpMs = parseJwtExpiryMs(cleanCandidate);
+    if (candidateExpMs === null || candidateExpMs <= nowMs) {
+        return false;
+    }
+
+    if (cleanCurrent) {
+        const currentExpMs = parseJwtExpiryMs(cleanCurrent);
+        if (currentExpMs !== null && candidateExpMs <= currentExpMs) {
+            return false;
+        }
+    }
+    return true;
+}
+
 export function isNexusSessionAuthError(error = null) {
     if (!error || error.response?.status !== 401) {
         return false;

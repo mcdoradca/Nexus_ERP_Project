@@ -66,6 +66,7 @@ const cron = require('node-cron');
 
 const prisma = new PrismaClient();
 const app = express();
+app.set('etag', false);
 const server = http.createServer(app);
 _serverInstance = server;
 const socketService = require('./core/socket');

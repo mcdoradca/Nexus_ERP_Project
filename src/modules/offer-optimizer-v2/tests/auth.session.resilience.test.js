@@ -453,3 +453,72 @@ test('ADR-0209: sanityzacja JWT_EXPIRES_IN (string numeryczny -> sekundy, podło
         else process.env.JWT_EXPIRES_IN = prevExpiresIn;
     }
 });
+
+test('ADR-0210: monotoniczny strażnik shouldAcceptRefreshedToken oraz no-store/Vary dla API', async () => {
+    const prevSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = TEST_SECRET;
+
+    try {
+        const moduleUrl = pathToFileURL(
+            path.resolve(__dirname, '../../../../frontend/src/utils/authSession.js')
+        ).href;
+        const authSession = await import(moduleUrl);
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        const nowMs = nowSec * 1000;
+        const tok7d = jwt.sign({ id: 'u210', exp: nowSec + (7 * 24 * 3600) }, TEST_SECRET);
+        const tok2d = jwt.sign({ id: 'u210', exp: nowSec + (2 * 24 * 3600) }, TEST_SECRET);
+        const tok2h = jwt.sign({ id: 'u210', exp: nowSec + (2 * 3600) }, TEST_SECRET);
+        const tokSameExpOtherSig = jwt.sign({ id: 'u210', nonce: 2, exp: nowSec + (7 * 24 * 3600) }, TEST_SECRET);
+        const tokCachedExpired = jwt.sign({ id: 'u210', exp: nowSec - 71646 }, TEST_SECRET);
+
+        // 1. Odrzucanie wygasłego/starszego/równego/niepoprawnego tokena oraz akceptacja nowszego
+        assert.equal(authSession.shouldAcceptRefreshedToken(tokCachedExpired, tok7d, nowMs), false);
+        assert.equal(authSession.shouldAcceptRefreshedToken(tok2h, tok7d, nowMs), false);
+        assert.equal(authSession.shouldAcceptRefreshedToken(tokSameExpOtherSig, tok7d, nowMs), false);
+        assert.equal(authSession.shouldAcceptRefreshedToken(tok7d, tok7d, nowMs), false);
+        assert.equal(authSession.shouldAcceptRefreshedToken('invalid.jwt.payload', tok7d, nowMs), false);
+        assert.equal(authSession.shouldAcceptRefreshedToken(tok7d, tok2d, nowMs), true);
+
+        // 2. Nagłówki Cache-Control: no-store + Vary: Authorization w createAuthenticateToken
+        const sampleUser = {
+            id: 'user-210',
+            name: 'Anna Cache',
+            role: 'ADMIN',
+            group: 'ZARZĄD',
+            department: 'ECOMMERCE',
+            color: 'bg-indigo-500'
+        };
+        const mockPrisma = {
+            user: {
+                findUnique: async ({ where }) => (where.id === 'user-210' ? sampleUser : null)
+            }
+        };
+        const middleware = createAuthenticateToken({
+            prismaClient: mockPrisma,
+            getSecret: () => TEST_SECRET,
+            issueToken: (user) => authService.issueUserToken(user, { secret: TEST_SECRET })
+        });
+
+        const validTok = jwt.sign({ id: 'user-210' }, TEST_SECRET, { expiresIn: '5d' });
+        const resApi = createMockRes();
+        resApi.setHeader('Vary', 'Origin');
+        let nextApi = false;
+        await middleware({ headers: { authorization: `Bearer ${validTok}` }, query: {} }, resApi, () => { nextApi = true; });
+        assert.equal(nextApi, true);
+        assert.ok(String(resApi.getHeader('cache-control') || '').includes('no-store'));
+        assert.equal(resApi.getHeader('pragma'), 'no-cache');
+        assert.equal(resApi.getHeader('expires'), '0');
+        assert.equal(resApi.getHeader('vary'), 'Origin, Authorization');
+
+        // Żądanie obrazkowe z query.token (bez Authorization) nie dostaje no-store
+        const resImg = createMockRes();
+        let nextImg = false;
+        await middleware({ headers: {}, query: { token: validTok } }, resImg, () => { nextImg = true; });
+        assert.equal(nextImg, true);
+        assert.equal(resImg.getHeader('cache-control'), undefined);
+    } finally {
+        if (prevSecret === undefined) delete process.env.JWT_SECRET;
+        else process.env.JWT_SECRET = prevSecret;
+    }
+});
