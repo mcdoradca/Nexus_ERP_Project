@@ -380,3 +380,76 @@ test('ADR-0208: 7d TTL, 3d sliding refresh, startup expiry guard, czyszczenie le
         else process.env.JWT_EXPIRES_IN = prevExpiresIn;
     }
 });
+
+test('ADR-0209: sanityzacja JWT_EXPIRES_IN (string numeryczny -> sekundy, podłoga 12h) i inspectJwtClaims', async () => {
+    const prevSecret = process.env.JWT_SECRET;
+    const prevExpiresIn = process.env.JWT_EXPIRES_IN;
+    process.env.JWT_SECRET = TEST_SECRET;
+
+    try {
+        // 1. parseJwtExpiresInToSeconds
+        assert.equal(authService.parseJwtExpiresInToSeconds('86400'), 86400);
+        assert.equal(authService.parseJwtExpiresInToSeconds('604800'), 604800);
+        assert.equal(authService.parseJwtExpiresInToSeconds('24h'), 86400);
+        assert.equal(authService.parseJwtExpiresInToSeconds('7d'), 604800);
+        assert.equal(authService.parseJwtExpiresInToSeconds('3600'), 3600);
+        assert.equal(authService.parseJwtExpiresInToSeconds('invalid'), null);
+        assert.equal(authService.parseJwtExpiresInToSeconds('-5'), null);
+
+        const sampleUser = {
+            id: 'user-209',
+            name: 'Piotr TTL',
+            role: 'ADMIN',
+            group: 'ZARZĄD',
+            department: 'ECOMMERCE',
+            color: 'bg-indigo-500'
+        };
+
+        // 2. resolveSafeJwtExpiresIn + issueUserToken z różnymi process.env.JWT_EXPIRES_IN
+        process.env.JWT_EXPIRES_IN = '86400';
+        const d86400 = jwt.verify(authService.issueUserToken(sampleUser), TEST_SECRET);
+        assert.equal(d86400.exp - d86400.iat, 86400);
+
+        process.env.JWT_EXPIRES_IN = '604800';
+        const d604800 = jwt.verify(authService.issueUserToken(sampleUser), TEST_SECRET);
+        assert.equal(d604800.exp - d604800.iat, 604800);
+
+        for (const shortOrBad of ['3600', '24', '15m', 'garbage']) {
+            process.env.JWT_EXPIRES_IN = shortOrBad;
+            assert.equal(authService.resolveSafeJwtExpiresIn(shortOrBad), '7d');
+            const dFallback = jwt.verify(authService.issueUserToken(sampleUser), TEST_SECRET);
+            assert.equal(dFallback.exp - dFallback.iat, 604800, `Expected 7d fallback for JWT_EXPIRES_IN=${shortOrBad}`);
+        }
+
+        process.env.JWT_EXPIRES_IN = '24h';
+        const d24h = jwt.verify(authService.issueUserToken(sampleUser), TEST_SECRET);
+        assert.equal(d24h.exp - d24h.iat, 86400);
+
+        // Jawne options.expiresIn nadal respektowane
+        const dExplicit = jwt.verify(authService.issueUserToken(sampleUser, { secret: TEST_SECRET, expiresIn: '2h' }), TEST_SECRET);
+        assert.equal(dExplicit.exp - dExplicit.iat, 7200);
+
+        // 3. Frontend inspectJwtClaims
+        const moduleUrl = pathToFileURL(
+            path.resolve(__dirname, '../../../../frontend/src/utils/authSession.js')
+        ).href;
+        const authSession = await import(moduleUrl);
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        const tok = jwt.sign({ id: 'u209', iat: nowSec - 100, exp: nowSec + 3500 }, TEST_SECRET);
+        const claims = authSession.inspectJwtClaims(tok, nowSec * 1000);
+        assert.deepEqual(claims, {
+            iatSec: nowSec - 100,
+            expSec: nowSec + 3500,
+            ttlSec: 3600,
+            remainingSec: 3500
+        });
+        assert.equal(authSession.inspectJwtClaims('not-a-jwt'), null);
+        assert.equal(authSession.inspectJwtClaims(''), null);
+    } finally {
+        if (prevSecret === undefined) delete process.env.JWT_SECRET;
+        else process.env.JWT_SECRET = prevSecret;
+        if (prevExpiresIn === undefined) delete process.env.JWT_EXPIRES_IN;
+        else process.env.JWT_EXPIRES_IN = prevExpiresIn;
+    }
+});

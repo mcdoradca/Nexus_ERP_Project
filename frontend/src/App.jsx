@@ -40,7 +40,8 @@ import {
   clearStoredAuthTokens,
   shouldProactivelyRefreshToken,
   isNexusSessionAuthError,
-  isStaleTokenAuthError
+  isStaleTokenAuthError,
+  inspectJwtClaims
 } from './utils/authSession';
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? window.location.origin : 'http://localhost:3001');
@@ -450,6 +451,10 @@ function App() {
       }
       isLoggingOutRef.current = false;
       localStorage.setItem('aps_token', res.data.token);
+      const loginClaims = inspectJwtClaims(res.data.token);
+      if (loginClaims && loginClaims.ttlSec !== null && loginClaims.ttlSec < 3600) {
+        console.warn(`[Auth Login] Serwer wystawił krótki token JWT (ttlSec=${loginClaims.ttlSec}s). Sprawdź JWT_EXPIRES_IN.`);
+      }
       localStorage.removeItem('token');
       localStorage.setItem('aps_user', JSON.stringify(res.data.user));
       tokenRef.current = res.data.token;
@@ -495,17 +500,20 @@ function App() {
           if (!activeToken || isLoggingOutRef.current) {
             return Promise.reject(error);
           }
+          const tokenClaims = inspectJwtClaims(activeToken);
           const authDiag = {
             url: error?.config?.url,
             code: error?.response?.data?.code,
-            error: error?.response?.data?.error
+            error: error?.response?.data?.error,
+            tokenTtlSec: tokenClaims?.ttlSec ?? null,
+            tokenRemainingSec: tokenClaims?.remainingSec ?? null
           };
           if (isStaleTokenAuthError(error, activeToken)) {
-            console.warn('[Axios Interceptor] Ignoruję spóźnione 401 ze starego tokena.', authDiag);
+            console.warn(`[Axios Interceptor] Ignoruję spóźnione 401 ze starego tokena. ${JSON.stringify(authDiag)}`);
             return Promise.reject(error);
           }
           isLoggingOutRef.current = true;
-          console.warn('[Axios Interceptor] Wykryto wygasłą sesję (401). Automatyczne wylogowanie.', authDiag);
+          console.warn(`[Axios Interceptor] Wykryto wygasłą sesję (401). Automatyczne wylogowanie. ${JSON.stringify(authDiag)}`);
           handleLogout({ preserveEditingProduct: true });
         }
         return Promise.reject(error);

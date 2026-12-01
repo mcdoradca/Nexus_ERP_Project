@@ -339,8 +339,6 @@ export const UnifiedProductPipelineView = ({
                 ean: (newProductForm?.ean ? String(newProductForm.ean).trim() : '') || (liveEan ? String(liveEan).trim() : ''),
                 productId: editingProduct || undefined,
                 frontImageUrl: (mode !== 'back' && frontImg) ? frontImg : undefined,
-                backImageUrl: (mode !== 'front' && activeBackImages[0]) ? activeBackImages[0] : undefined,
-                backImageUrls: (mode !== 'front' && activeBackImages.length > 0) ? activeBackImages : undefined,
                 backImageSlots: (mode !== 'front') ? effectiveBackSlots.map(v => v || null) : undefined,
                 mode,
                 currentFeatures: stripHeavyImagesFromFeatures(newProductForm?.features || {}),

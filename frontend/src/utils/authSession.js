@@ -80,7 +80,7 @@ function decodeBase64UrlToUtf8(segment = '') {
     return '';
 }
 
-export function parseJwtExpiryMs(jwtToken = '') {
+function parseJwtPayload(jwtToken = '') {
     if (typeof jwtToken !== 'string') return null;
     const parts = jwtToken.trim().split('.');
     if (parts.length !== 3 || !parts[1]) return null;
@@ -88,12 +88,31 @@ export function parseJwtExpiryMs(jwtToken = '') {
         const jsonStr = decodeBase64UrlToUtf8(parts[1]);
         if (!jsonStr) return null;
         const payload = JSON.parse(jsonStr);
-        const expSec = Number(payload?.exp);
-        if (!Number.isFinite(expSec) || expSec <= 0) return null;
-        return expSec * 1000;
+        return (payload && typeof payload === 'object') ? payload : null;
     } catch {
         return null;
     }
+}
+
+export function inspectJwtClaims(jwtToken = '', nowMs = Date.now()) {
+    const payload = parseJwtPayload(jwtToken);
+    if (!payload) return null;
+    const rawIat = Number(payload?.iat);
+    const rawExp = Number(payload?.exp);
+    const iatSec = Number.isFinite(rawIat) && rawIat > 0 ? rawIat : null;
+    const expSec = Number.isFinite(rawExp) && rawExp > 0 ? rawExp : null;
+    if (iatSec === null && expSec === null) return null;
+    const ttlSec = (iatSec !== null && expSec !== null) ? Math.max(0, expSec - iatSec) : null;
+    const remainingSec = expSec !== null ? Math.round(expSec - (nowMs / 1000)) : null;
+    return { iatSec, expSec, ttlSec, remainingSec };
+}
+
+export function parseJwtExpiryMs(jwtToken = '') {
+    const payload = parseJwtPayload(jwtToken);
+    if (!payload) return null;
+    const expSec = Number(payload?.exp);
+    if (!Number.isFinite(expSec) || expSec <= 0) return null;
+    return expSec * 1000;
 }
 
 export function isTokenAlreadyExpired(jwtToken = '', nowMs = Date.now()) {
