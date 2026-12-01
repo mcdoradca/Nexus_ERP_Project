@@ -1,7 +1,15 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const sharp = require('sharp');
-const { fetchImageBuffer, extractFrontPackFeatures, extractInciFromBackPack, prepareBackLabelImageSet, capMultimodalImagePayload, BACK_PACK_INCI_PROMPT } = require('../vision-extractor.service.js');
+const {
+    fetchImageBuffer,
+    extractFrontPackFeatures,
+    extractInciFromBackPack,
+    prepareBackLabelImageSet,
+    capMultimodalImagePayload,
+    evaluateBackPackEscalationReasons,
+    BACK_PACK_INCI_PROMPT
+} = require('../vision-extractor.service.js');
 
 test('Vision Extractor - fetchImageBuffer testy jednostkowe', async (t) => {
     await t.test('Odrzucenie pustego lub niepoprawnego URL', async () => {
@@ -366,6 +374,147 @@ test('Vision Extractor - extractInciFromBackPack testy jednostkowe', async (t) =
             assert.strictEqual(res.pimFeatures['Producent'], 'Dash Italia S.r.l.');
             assert.ok(res.usageInstructions.includes('woda średnia 80 g'));
             assert.strictEqual(res.usage?.totalTokenCount, 750);
+        } finally {
+            aiWrapper.callAgentWithTelemetry = orgCall;
+        }
+    });
+
+    await t.test('ADR-0214: EAN 8003640019250 — jednoskładnikowe 5-15% Polycarboxylates na 3 ściankach bez fałszywego odrzucenia i z fallbackiem raw_composition_text', async () => {
+        const aiWrapper = require('../ai.wrapper.js');
+        const orgCall = aiWrapper.callAgentWithTelemetry;
+
+        const makeDummySide = async (r, g, b) => {
+            const buf = await sharp({
+                create: { width: 1050, height: 1050, channels: 3, background: { r, g, b } }
+            }).jpeg({ quality: 90 }).toBuffer();
+            return `data:image/jpeg;base64,${buf.toString('base64')}`;
+        };
+
+        const sideBack = await makeDummySide(240, 240, 240);
+        const sideClp = await makeDummySide(220, 220, 230);
+        const sideComp = await makeDummySide(20, 35, 70);
+
+        // 1. Flash zwraca poprawny jednoskładnikowy skład "5-15% Polycarboxylates" -> akceptacja bez eskalacji do Pro
+        let calls = [];
+        aiWrapper.callAgentWithTelemetry = async (payload) => {
+            calls.push(payload);
+            return {
+                result: {
+                    has_ingredients_label: true,
+                    has_back_label: true,
+                    inci: '5-15% Polycarboxylates',
+                    raw_composition_text: 'tra 5% e 15%: Policarbossilati',
+                    warnings: 'UWAGA. Działa drażniąco na oczy. Chronić przed dziećmi.',
+                    clp_pictograms: ['GHS07'],
+                    usage_instructions: 'Woda średnia i twarda: 1 tabletka na każde pranie.',
+                    dosage_table_legibility: 'NOT_PRESENT',
+                    cap_capacity_legible: null,
+                    unreadable_fields: []
+                },
+                usage: { totalTokenCount: 180 }
+            };
+        };
+
+        try {
+            const okRes = await extractInciFromBackPack([sideBack, sideClp, sideComp], '8003640019250', () => {}, null, {
+                combineAllImages: true,
+                productName: 'Bioform Plus Anticalcare Lavatrice'
+            });
+            assert.strictEqual(calls.length, 1, 'Poprawny jednoskładnikowy skład nie powinien wywoływać eskalacji Pro');
+            assert.strictEqual(okRes.found, true);
+            assert.strictEqual(okRes.inci, '5-15% Polycarboxylates');
+            assert.strictEqual(okRes.pimFeatures['Skład/INCI'], '5-15% Polycarboxylates');
+            assert.strictEqual(okRes.ocrDiagnostics?.escalatedToPro, false);
+
+            // 2. Fallback z raw_composition_text, gdy model zwróci inci: null oraz has_ingredients_label: false
+            calls = [];
+            aiWrapper.callAgentWithTelemetry = async (payload) => {
+                calls.push(payload);
+                return {
+                    result: {
+                        has_ingredients_label: false,
+                        has_back_label: true,
+                        inci: null,
+                        raw_composition_text: 'COMPOSIZIONE CHIMICA (REG. CE 648/2004): tra 5% e 15%: Policarbossilati',
+                        warnings: 'UWAGA. Działa drażniąco na oczy.',
+                        clp_pictograms: ['GHS07'],
+                        usage_instructions: '1 tabletka na pranie.',
+                        dosage_table_legibility: 'NOT_PRESENT',
+                        cap_capacity_legible: null,
+                        unreadable_fields: []
+                    },
+                    usage: { totalTokenCount: 160 }
+                };
+            };
+            const fallbackRes = await extractInciFromBackPack([sideBack, sideClp, sideComp], '8003640019250', () => {}, null, {
+                combineAllImages: true
+            });
+            assert.strictEqual(calls.length, 1);
+            assert.strictEqual(fallbackRes.inci, '5-15% Polycarboxylates');
+            assert.strictEqual(fallbackRes.pimFeatures['Skład/INCI'], '5-15% Polycarboxylates');
+
+            // 3. Gdy Flash zwróci ostrzeżenia CLP + użycie na produkcie chemicznym, ale pominie skład (inci: null, raw: null) -> auto-eskalacja 0_pro odzyskuje skład
+            calls = [];
+            aiWrapper.callAgentWithTelemetry = async (payload) => {
+                calls.push(payload);
+                if (calls.length === 1) {
+                    return {
+                        result: {
+                            has_ingredients_label: false,
+                            has_back_label: true,
+                            inci: null,
+                            raw_composition_text: null,
+                            warnings: 'UWAGA. Działa drażniąco na oczy.',
+                            clp_pictograms: ['GHS07'],
+                            usage_instructions: '1 tabletka na każde pranie.',
+                            dosage_table_legibility: 'NOT_PRESENT',
+                            cap_capacity_legible: null,
+                            unreadable_fields: []
+                        },
+                        usage: { totalTokenCount: 200 }
+                    };
+                }
+                assert.strictEqual(payload.agentId, '0_pro');
+                assert.ok(/MISSING_INCI_ON_CHEMICAL_BACK_LABEL/.test(payload.prompt));
+                assert.ok(/COMPOSIZIONE CHIMICA/i.test(payload.prompt));
+                return {
+                    result: {
+                        has_ingredients_label: true,
+                        has_back_label: true,
+                        inci: '5-15% Polycarboxylates',
+                        raw_composition_text: 'tra 5% e 15%: Policarbossilati',
+                        warnings: 'UWAGA. Działa drażniąco na oczy.',
+                        clp_pictograms: ['GHS07'],
+                        usage_instructions: '1 tabletka na każde pranie.',
+                        dosage_table_legibility: 'NOT_PRESENT',
+                        cap_capacity_legible: null,
+                        unreadable_fields: []
+                    },
+                    usage: { totalTokenCount: 350 }
+                };
+            };
+            const proRecoveredRes = await extractInciFromBackPack([sideBack, sideClp, sideComp], '8003640019250', () => {}, null, {
+                combineAllImages: true,
+                productName: 'Bioform Plus Anticalcare Lavatrice'
+            });
+            assert.strictEqual(calls.length, 2, 'Brak składu przy obecności sygnału CLP powinien automatycznie eskalować do 0_pro');
+            assert.strictEqual(proRecoveredRes.ocrDiagnostics?.escalatedToPro, true);
+            assert.ok(proRecoveredRes.ocrDiagnostics?.escalationReasons?.includes('MISSING_INCI_ON_CHEMICAL_BACK_LABEL'));
+            assert.strictEqual(proRecoveredRes.inci, '5-15% Polycarboxylates');
+
+            // 4. Wyrób niechemiczny bez sygnałów CLP nie wyzwala eskalacji brakującego składu
+            const toothbrushReasons = evaluateBackPackEscalationReasons({
+                has_ingredients_label: false,
+                inci: null,
+                raw_composition_text: null,
+                warnings: 'Wymieniać szczoteczkę co 3 miesiące.',
+                clp_pictograms: [],
+                usage_instructions: 'Szczotkować zęby 2 razy dziennie.',
+                dosage_table_legibility: 'NOT_PRESENT'
+            }, {
+                productName: 'Aquafresh Szczoteczka do zębów Medium'
+            });
+            assert.strictEqual(toothbrushReasons.includes('MISSING_INCI_ON_CHEMICAL_BACK_LABEL'), false);
         } finally {
             aiWrapper.callAgentWithTelemetry = orgCall;
         }

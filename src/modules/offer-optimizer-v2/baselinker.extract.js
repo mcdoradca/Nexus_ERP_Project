@@ -46,13 +46,23 @@ const NON_INCI_FORM_WORDS = new Set([
 ]);
 
 const INCI_POSITIVE_PATTERNS = [
-    /\b(aqua|water|glycerin|extract|oil|acid|sulfate|chloride|alcohol|parfum|fragrance)\b/i,
-    /\b(surfactant|tenside|surfactants|środki powierzchniowo czynne|substancje zapachowe|konserwanty)\b/i,
-    /\b(phenoxyethanol|sodium|potassium|citric|linalool|limonene|geraniol|citronellol)\b/i,
-    /\b(methylisothiazolinone|methylchloroisothiazolinone|benzalkonium|cetearyl)\b/i,
-    /\d+%\s*-\s*\d+%/i,   // np. 5%-15%
-    /[<>]\s*\d+%/i        // np. < 5%, > 30%
+    /\b(aqua|water|glycerin|extract|oil|acid|sulfate|chloride|alcohol|parfum|perfumes?|fragrance|profum[oi]|duftstoffe)\b/i,
+    /\b(surfactant|tenside|surfactants|tensioattivi|środki\s+powierzchniowo\s+czynne|substancje\s+zapachowe|kompozycj[aei]\s+zapachow[aei]?|konserwanty|środki\s+konserwujące|preservatives?|conservanti?)\b/i,
+    /\b(phenoxyethanol|sodium|potassium|citric|linalool|limonene|geraniol|citronellol|coumarin|eugenol|hexyl\s+cinnamal)\b/i,
+    /\b(methylisothiazolinone|methylchloroisothiazolinone|benzisothiazolinone|benzalkonium|cetearyl|bronopol|glutaral|pyrithione)\b/i,
+    /\b(polycarboxylat(?:es?|y|e)?|polikarboksylany?|policarbossilati|phosphonat(?:es?|y|e)?|fosfoniany?|fosfonati|phosphat(?:es?|y|e)?|fosforany?|fosfati|zeolit(?:es?|y|i|he)?|silicat(?:es?|y|i|e)?|metasilicat(?:es?|y)?|krzemiany?)\b/i,
+    /\b(bleaching\s+agents?|środki\s+wybielając[ey]|związki\s+wybielając[ey]|sbiancanti|bleichmittel|optical\s+brighteners?|fluorescent\s+brighteners?|rozjaśniacze\s+optyczne|sbiancanti\s+ottici|optische\s+aufheller|enzym(?:es?|y|i|e)|soap|mydł[oa]|sapone|seife|savon)\b/i,
+    /\b(edta|nta|tetrasodium|disodium|trisodium|amine\s+oxides?|tlen(?:ek|ki)\s+aminy|cocamine\s+oxide|lauramine\s+oxide|aliphatic\s+hydrocarbons|aromatic\s+hydrocarbons|węglowodory\s+alifatyczne|węglowodory\s+aromatyczne|disinfectants?|disinfettanti|środki\s+dezynfekujące)\b/i,
+    /\b(carbonate|bicarbonate|percarbonate|peroxide|hypochlorite|hydroxide|citrate|lactate|acetate|formate|sulfonate|benzenesulfonate|ethoxylated|alkoxylated|silicone|ammonia|urea|ethanol|isopropanol|butoxyethanol|lactic|acetic|formic|phosphoric|sulfamic|hydrochloric|oxalic|borate|perborate|taed)\b/i
 ];
+
+const DET_PERCENT_RANGE_PATTERNS = [
+    /(?:^|[\s,:;(])(?:5\s*%?\s*[-–]\s*15\s*%|15\s*%?\s*[-–]\s*30\s*%|\d+\s*%\s*[-–]\s*\d+\s*%)/i,
+    /(?:<=|>=|[<>≤≥])\s*\d+(?:[.,]\d+)?\s*%/i,
+    /\b(?:(?:tra|fra)\s+(?:il\s+)?\d+\s*%?\s+e\s+(?:il\s+)?\d+\s*%|(?:od|między)\s+\d+\s*%?\s+(?:do|a)\s+\d+\s*%|(?:inferiore\s+al?|meno\s+del|poniżej|mniej\s+niż|unter|moins\s+de)\s+\d+\s*%|(?:superiore\s+al?|oltre\s+(?:il\s+)?|powyżej|więcej\s+niż|über|plus\s+de)\s+\d+\s*%)/i
+];
+
+const NON_CHEMICAL_PERCENT_CONTEXT_REGEX = /\b(rabat\w*|zniżk\w*|taniej|gratis|promocj\w*|skutecznoś\w*|oszczędnoś\w*|recykling\w*|plastiku|bawełn\w*|poliest\w*|wiskoz\w*|wełn\w*|elastan\w*|len|jedwab\w*)\b/i;
 
 function isValidInciValue(val) {
     if (!val || typeof val !== 'string') return false;
@@ -70,9 +80,18 @@ function isValidInciValue(val) {
         if (parts.length >= 2) return true;
     }
 
-    // Jeśli zawiera charakterystyczne wzorce chemiczne lub detergentowe
+    // Jeśli zawiera charakterystyczne wzorce chemiczne lub detergentowe WE 648/2004
     for (const pat of INCI_POSITIVE_PATTERNS) {
         if (pat.test(trimmed)) return true;
+    }
+
+    // Przedziały stężeń WE 648/2004 z kontekstem nazwy składnika i blokadą fraz marketingowych/materiałowych
+    if (
+        !NON_CHEMICAL_PERCENT_CONTEXT_REGEX.test(trimmed) &&
+        /[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,}/.test(trimmed) &&
+        DET_PERCENT_RANGE_PATTERNS.some(pat => pat.test(trimmed))
+    ) {
+        return true;
     }
 
     // Pojedyncze składniki botaniczne/kosmetyczne (np. "Argania Spinosa Kernel Oil")

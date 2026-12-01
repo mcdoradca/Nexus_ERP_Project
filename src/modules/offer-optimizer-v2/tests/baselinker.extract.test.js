@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const extract = require('../baselinker.extract.js');
+const { normalizeInciToLegalEnglish } = require('../normalization.js');
 
 const loadRaw = (name) => JSON.parse(fs.readFileSync(__dirname + '/fixtures/' + name + '.raw.json', 'utf8'));
 const loadTrimmed = (name) => JSON.parse(fs.readFileSync(__dirname + '/fixtures/' + name + '.trimmed.json', 'utf8'));
@@ -122,5 +123,29 @@ test('Zadanie 18 - baselinker.extract.js na rzeczywistych danych', async (t) => 
         const res = extract.extractFromFeatures(prodWithBoth);
         assert.strictEqual(res.capacity.value, '300 ml');
         assert.ok(extract.normalizeFeatureKey(res.capacity.matched_key).includes('pojemnosc'));
+    });
+
+    await t.test('13. ADR-0214: Jednoskładnikowy skład WE 648/2004, normalizacja stężeń oraz tarcza przed fałszywymi trafieniami', () => {
+        assert.strictEqual(extract.isValidInciValue('5-15% Polycarboxylates'), true);
+        assert.strictEqual(extract.isValidInciValue('5–15% Polycarboxylates'), true);
+        assert.strictEqual(extract.isValidInciValue('5%-15% Polycarboxylates'), true);
+        assert.strictEqual(extract.isValidInciValue('tra 5% e 15%: Policarbossilati'), true);
+        assert.strictEqual(extract.isValidInciValue('<5% Phosphonates'), true);
+        assert.strictEqual(extract.isValidInciValue('15-30% Oxygen-based bleaching agents'), true);
+        assert.strictEqual(extract.isValidInciValue('5-15% Zeolites'), true);
+        assert.strictEqual(extract.isValidInciValue('>30% Soap'), true);
+
+        // Ochrona przed fałszywymi trafieniami na hasła marketingowe / ilościowe / materiałowe
+        assert.strictEqual(extract.isValidInciValue('100% skuteczności'), false);
+        assert.strictEqual(extract.isValidInciValue('5-15% mniej plastiku'), false);
+        assert.strictEqual(extract.isValidInciValue('10-20% rabatu'), false);
+        assert.strictEqual(extract.isValidInciValue('20 sztuk'), false);
+        assert.strictEqual(extract.isValidInciValue('5-15%'), false);
+
+        // Normalizacja WE 648/2004 i idempotentność
+        assert.strictEqual(normalizeInciToLegalEnglish('tra 5% e 15%: Policarbossilati'), '5-15% Polycarboxylates');
+        assert.strictEqual(normalizeInciToLegalEnglish('COMPOSIZIONE CHIMICA (REG. CE 648/2004) tra 5% e 15%: Policarbossilati'), '5-15% Polycarboxylates');
+        assert.strictEqual(normalizeInciToLegalEnglish('poniżej 5%: Fosfoniany'), '<5% Phosphonates');
+        assert.strictEqual(normalizeInciToLegalEnglish('5-15% Polycarboxylates'), '5-15% Polycarboxylates');
     });
 });

@@ -134,6 +134,24 @@ function normalizeInciToLegalEnglish(rawInci) {
     const LB = '(?<![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9])';
     const RB = '(?![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9])';
 
+    // 0. Usunięcie przypadkowego nagłówka sekcji składu wyłącznie na początku ciągu (nigdy "Contains:" w środku)
+    res = res.replace(
+        /^(?:composizione\s+chimica|skład\s+chemiczny|chemical\s+composition|składniki|ingredients|ingredienti|inhaltsstoffe)(?:\s*\([^)]*648\/2004[^)]*\))?\s*[:–-]?\s*/i,
+        ''
+    );
+
+    // 0b. Normalizacja słownych i interpunkcyjnych przedziałów stężeń WE 648/2004 (IT/PL/DE/FR/EN) -> kanoniczne "5-15% ", "<5% ", ">30% "
+    res = res
+        .replace(new RegExp(`${LB}(?:tra|fra)\\s+(?:il\\s+)?(\\d+(?:[.,]\\d+)?)\\s*%?\\s+e\\s+(?:il\\s+)?(\\d+(?:[.,]\\d+)?)\\s*%\\s*:?\\s*`, 'gi'), '$1-$2% ')
+        .replace(new RegExp(`${LB}(?:od|między)\\s+(\\d+(?:[.,]\\d+)?)\\s*%?\\s+(?:do|a)\\s+(\\d+(?:[.,]\\d+)?)\\s*%\\s*:?\\s*`, 'gi'), '$1-$2% ')
+        .replace(new RegExp(`${LB}(\\d+(?:[.,]\\d+)?)\\s*%\\s*(?:e\\s+più,\\s*ma\\s+inferiore\\s+al?|i\\s+więcej,\\s*(?:lecz|ale)\\s+mniej\\s+niż|und\\s+darüber,\\s*jedoch\\s+weniger\\s+als|ou\\s+plus,\\s*mais\\s+moins\\s+de)\\s+(\\d+(?:[.,]\\d+)?)\\s*%\\s*:?\\s*`, 'gi'), '$1-$2% ')
+        .replace(new RegExp(`${LB}(?:inferiore\\s+al?|meno\\s+del|poniżej|mniej\\s+niż|unter|moins\\s+de)\\s+(\\d+(?:[.,]\\d+)?)\\s*%\\s*:?\\s*`, 'gi'), '<$1% ')
+        .replace(new RegExp(`${LB}(?:superiore\\s+al?|oltre\\s+(?:il\\s+)?|powyżej|więcej\\s+niż|über|plus\\s+de)\\s+(\\d+(?:[.,]\\d+)?)\\s*%\\s*:?\\s*`, 'gi'), '>$1% ')
+        .replace(new RegExp(`${LB}(\\d+(?:[.,]\\d+)?)\\s*%\\s*(?:e\\s+oltre|i\\s+więcej)\\s*:?\\s*`, 'gi'), '>$1% ')
+        .replace(/(\d+(?:[.,]\d+)?)\s*–\s*(\d+(?:[.,]\d+)?)\s*%/g, '$1-$2%')
+        .replace(/(\d+(?:[.,]\d+)?\s*%?\s*-\s*\d+(?:[.,]\d+)?\s*%)\s*:\s*/g, '$1 ')
+        .replace(/([<>≤≥]=?\s*\d+(?:[.,]\d+)?\s*%)\s*:\s*/g, '$1 ');
+
     // 1. Zachowanie oficjalnego terminu angielskiego INCI i usunięcie dublujących dopowiedzeń w nawiasach typu "(wodorotlenek sodu)"
     res = res
         .replace(new RegExp(`${LB}kompozycj[ae]\\s+zapachow[ae]\\s*\\(\\s*(Parfum|Fragrance|Profumo|Perfume)\\s*\\)`, 'gi'), 'Parfum')
@@ -150,12 +168,13 @@ function normalizeInciToLegalEnglish(rawInci) {
         [`(?:(?:środki|związki)\\s+wybielając[ey]\\s+na\\s+bazie\\s+chloru|sbiancanti\\s+a\\s+base\\s+di\\s+cloro)`, 'Chlorine-based bleaching agents'],
         [`(?:(?:środki|związki)\\s+wybielając[ey]\\s+na\\s+bazie\\s+tlenu|sbiancanti\\s+a\\s+base\\s+di\\s+ossigeno)`, 'Oxygen-based bleaching agents'],
         [`(?:rozjaśniacze\\s+optyczne|sbiancanti\\s+ottici)`, 'Optical brighteners'],
-        [`(?:polikarboksylany|policarbossilati)`, 'Polycarboxylates'],
-        [`(?:fosfoniany|fosfonati)`, 'Phosphonates'],
-        [`(?:tlenki\\s+aminy|tlenek\\s+aminy)`, 'Amine oxides'],
-        [`(?:zeolity|zeoliti)`, 'Zeolites'],
+        [`(?:polikarboksylany|policarbossilati|polycarboxylate)`, 'Polycarboxylates'],
+        [`(?:fosfoniany|fosfonati|phosphonate)`, 'Phosphonates'],
+        [`(?:fosforany|fosfati|phosphate)`, 'Phosphates'],
+        [`(?:tlenki\\s+aminy|tlenek\\s+aminy|ossidi\\s+di\\s+ammina)`, 'Amine oxides'],
+        [`(?:zeolity|zeoliti|zeolithe)`, 'Zeolites'],
         [`(?:krzemian\\s+sodu)`, 'Sodium Silicate'],
-        [`(?:krzemiany|silicati)`, 'Silicates'],
+        [`(?:krzemiany|silicati|silikate)`, 'Silicates'],
         [`(?:enzymy|enzimi)`, 'Enzymes'],
         [`(?:środki\\s+konserwujące|konserwanty|conservanti?|konservierungsstoffe)`, 'Preservatives'],
         [`(?:kompozycj[aei]\\s+zapachow[aei]+|substancje\\s+zapachowe|aromaty|profumo|profumi|duftstoffe)`, 'Parfum'],
@@ -177,12 +196,16 @@ function normalizeInciToLegalEnglish(rawInci) {
         [`(?:wodorotlenek\\s+sodu|idrossido\\s+di\\s+sodio|natriumhydroxid)`, 'Sodium Hydroxide'],
         [`(?:wodorotlenek\\s+potasu|idrossido\\s+di\\s+potassio|kaliumhydroxid)`, 'Potassium Hydroxide'],
         [`(?:podchloryn\\s+sodu|ipoclorito\\s+di\\s+sodio|natriumhypochlorit)`, 'Sodium Hypochlorite'],
+        [`(?:nadwęglan\\s+sodu|percarbonato\\s+di\\s+sodio)`, 'Sodium Percarbonate'],
         [`(?:alkohole\\s+C12-14,\\s*etoksylowane,\\s*siarczanowane,\\s*sole\\s+sodowe|alcoli,?\\s*C12-14,?\\s*etossilati,?\\s*solfati,?\\s*sali\\s+di\\s+sodio)`, 'Alcohols, C12-14, ethoxylated, sulfates, sodium salts'],
         [`(?:kwas\\s+cytrynowy|acido\\s+citrico|citronensäure)`, 'Citric Acid'],
         [`(?:kwas\\s+mlekowy|acido\\s+lattico)`, 'Lactic Acid'],
         [`(?:kwas\\s+salicylowy|acido\\s+salicilico)`, 'Salicylic Acid'],
         [`(?:kwas\\s+glikolowy|acido\\s+glicolico)`, 'Glycolic Acid'],
         [`(?:kwas\\s+octowy|acido\\s+acetico)`, 'Acetic Acid'],
+        [`(?:kwas\\s+amidosulfonowy|acido\\s+solfammico)`, 'Sulfamic Acid'],
+        [`(?:kwas\\s+mrówkowy|acido\\s+formico)`, 'Formic Acid'],
+        [`(?:kwas\\s+fosforowy|acido\\s+fosforico)`, 'Phosphoric Acid'],
         [`(?:woda\\s+oczyszczona|woda|acqua)`, 'Aqua'],
         [`(?:gliceryna|glicerina)`, 'Glycerin'],
         [`(?:chlorek\\s+sodu|cloruro\\s+di\\s+sodio)`, 'Sodium Chloride'],

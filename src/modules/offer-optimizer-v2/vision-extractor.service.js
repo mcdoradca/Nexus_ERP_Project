@@ -639,7 +639,8 @@ ZASADY ANALIZY (DOKTRYNA ZAMKNIĘTEGO ŚWIATA – ZERO ZGADYWANIA):
    - Jeśli na zdjęciu widoczny jest skład (kosmetyczne INCI, skład detergentu wg WE 648/2004 lub lista substancji niebezpiecznych CLP):
      * Ustaw "has_ingredients_label": true oraz "has_back_label": true.
      * W "raw_composition_text" przepisz dosłowny tekst składu z etykiety (1:1).
-     * W "inci" zwróć znormalizowaną listę WSZYSTKICH składników i przedziałów stężeń w OFICJALNEJ NOMENKLATURZE ANGIELSKIEJ INCI / WE 648/2004 (np. dla kosmetyków: "AQUA, SODIUM LAURETH SULFATE, COCAMIDOPROPYL BETAINE, PARFUM, CITRIC ACID"; dla detergentów: "5-15% Anionic surfactants, <5% Non-ionic surfactants, Parfum, Preservatives (Benzisothiazolinone, Methylchloroisothiazolinone, Methylisothiazolinone)" albo "<5% Phosphonates, Chlorine-based bleaching agents, Anionic surfactants, Amphoteric surfactants, Parfum. Contains: Sodium Hydroxide, Alcohols, C12-14, ethoxylated, sulfates, sodium salts"). Nazwy chemiczne z języka włoskiego, niemieckiego, francuskiego czy polskiego (np. "Idrossido di sodio", "Ipoclorito di sodio", "Tensioattivi anionici", "Wodorotlenek sodu", "Woda") BEZWZGLĘDNIE tłumacz na standardową nomenklaturę angielską INCI / IUPAC zgodnie z prawem UE! ZAKAZ wstawiania polskich tłumaczeń składników w polu "inci"!
+     * W "inci" zwróć znormalizowaną listę WSZYSTKICH składników i przedziałów stężeń w OFICJALNEJ NOMENKLATURZE ANGIELSKIEJ INCI / WE 648/2004 (np. dla kosmetyków: "AQUA, SODIUM LAURETH SULFATE, COCAMIDOPROPYL BETAINE, PARFUM, CITRIC ACID"; dla detergentów: "5-15% Anionic surfactants, <5% Non-ionic surfactants, Parfum, Preservatives (Benzisothiazolinone, Methylchloroisothiazolinone, Methylisothiazolinone)" albo "<5% Phosphonates, Chlorine-based bleaching agents, Anionic surfactants, Amphoteric surfactants, Parfum. Contains: Sodium Hydroxide, Alcohols, C12-14, ethoxylated, sulfates, sodium salts"). Nazwy chemiczne z języka włoskiego, niemieckiego, francuskiego czy polskiego (np. "Idrossido di sodio", "Ipoclorito di sodio", "Tensioattivi anionici", "Policarbossilati", "Wodorotlenek sodu", "Woda") BEZWZGLĘDNIE tłumacz na standardową nomenklaturę angielską INCI / IUPAC zgodnie z prawem UE! ZAKAZ wstawiania polskich tłumaczeń składników w polu "inci"!
+     * JEDNOSKŁADNIKOWY / 1-LINIJKOWY SKŁAD WE 648/2004 TO PEŁNY SKŁAD: wiele preparatów specjalnych (np. odkamieniacze do pralki, sole, wybielacze tlenowe) ma na jednej z bocznych ścianek krótki blok typu "COMPOSIZIONE CHIMICA (REG. CE 648/2004): tra 5% e 15%: Policarbossilati" lub "<5% Fosfonati". Zawsze przeszukaj WSZYSTKIE dostarczone ścianki (w tym ciemne/granatowe boki kartonu oraz strefę między sekcją DOSAGGIO a ikonami recyklingu/Cleanright), przepisz dokładnie ten tekst do "raw_composition_text", w "inci" wpisz znormalizowaną formę angielską (np. "5-15% Polycarboxylates", "<5% Phosphonates") i ustaw "has_ingredients_label": true!
      * ZASADA 1:1 (ABC -> ABC): Przepisz każdy składnik i konserwant obecny na etykiecie bez dodawania ani pomijania jakiegokolwiek związku.
    - Jeśli skład nie jest widoczny lub nieczytelny: ustaw "has_ingredients_label": false oraz "inci": null.
 
@@ -750,7 +751,29 @@ function capMultimodalImagePayload(primaryImages = [], secondaryImages = [], max
     return selected;
 }
 
-function evaluateBackPackEscalationReasons(result, { frontCapVal = '', frontYieldVal = '', isLowResolution = false, width = null, height = null } = {}) {
+function resolveNormalizedBackPackInci(result) {
+    if (!result || typeof result !== 'object') {
+        return { validInci: null, rejectedSnippet: null };
+    }
+    const candidates = [result.inci, result.raw_composition_text]
+        .filter(v => typeof v === 'string' && v.trim().length > 0)
+        .map(v => v.trim());
+
+    let firstRejected = null;
+    for (const rawCandidate of candidates) {
+        const cleaned = normalizeInciToLegalEnglish(rawCandidate);
+        if (cleaned && baselinkerExtract.isValidInciValue(cleaned)) {
+            return { validInci: cleaned, rejectedSnippet: null };
+        }
+        if (!firstRejected) {
+            firstRejected = cleaned || rawCandidate;
+        }
+    }
+
+    return { validInci: null, rejectedSnippet: firstRejected };
+}
+
+function evaluateBackPackEscalationReasons(result, { frontCapVal = '', frontYieldVal = '', isLowResolution = false, width = null, height = null, productName = '' } = {}) {
     const reasons = [];
     if (!result) return reasons;
     const rawLegibility = String(result.dosage_table_legibility || '').toUpperCase().trim();
@@ -767,14 +790,48 @@ function evaluateBackPackEscalationReasons(result, { frontCapVal = '', frontYiel
     if (isLowResolution && rawLegibility === 'MEDIUM' && hasDosingSignal) {
         reasons.push(`LOW_SOURCE_RESOLUTION (${width}x${height})`);
     }
+
+    const { validInci } = resolveNormalizedBackPackInci(result);
+    const hasBackContent = Boolean(
+        (typeof result.warnings === 'string' && result.warnings.trim().length >= 5) ||
+        rawUsageProbe.length >= 5
+    );
+    const hasClpSignal = (Array.isArray(result.clp_pictograms) && result.clp_pictograms.length > 0) ||
+        /\b(?:UWAGA|NIEBEZPIECZEŃSTWO|ATTENZIONE|PERICOLO|H3\d\d|H4\d\d|P10[123]|P30\d|drażniąco\s+na\s+oczy|uszkodzenie\s+oczu|żrąc|reakcj[ęa]\s+alergiczn)\b/i.test(String(result.warnings || ''));
+    const nonChemicalContext = /\b(?:szczoteczk|gąbk|zmywak|ściereczk|pęset|rękawic[ek]\s+gumow|worki\s+na\s+śmieci|folia\s+aluminiow|papier\s+do\s+pieczenia)\b/i.test(
+        `${productName || ''} ${result.oficjalna_nazwa_kontretykieta || ''} ${result.postac_kontretykieta || ''}`
+    );
+
+    if (!validInci && hasBackContent && hasClpSignal && !nonChemicalContext) {
+        reasons.push('MISSING_INCI_ON_CHEMICAL_BACK_LABEL');
+    }
+
     return reasons;
 }
 
+function buildProEscalationPrompt(backPromptText, escalationReasons = [], isMultiSide = false) {
+    const scopeHint = isMultiSide ? 'wszystkich ścianek i zbliżenia etykiety' : 'zbliżenia etykiety';
+    let prompt = `${backPromptText}\n\nUWAGA AUDYTORA JAKOŚCI: Pierwszy odczyt oznaczył niepewność (${escalationReasons.map(r => r.split(':')[0]).join(', ')}). Zweryfikuj uważnie załączone zdjęcia ${scopeHint}. Jeśli konkretne cyfry nakrętki lub komórek tabeli są na obrazie nieostre albo nieczytelne, KATEGORYCZNIE NIE ZGADUJ — ustaw cap_capacity_legible: false oraz/lub dosage_table_legibility: "LOW_UNREADABLE".`;
+    if (escalationReasons.some(r => r.startsWith('MISSING_INCI_ON_CHEMICAL_BACK_LABEL'))) {
+        prompt += `\nUWAGA SKŁAD (WE 648/2004 / INCI): Pierwszy odczyt wykrył ostrzeżenia CLP produktu chemicznego, lecz pominął blok składu. Sprawdź uważnie WSZYSTKIE ścianki i zbliżenia (w tym ciemne boki opakowania oraz strefę między instrukcją dozowania a piktogramami recyklingu) pod kątem nawet 1-linijkowego składu (np. "COMPOSIZIONE CHIMICA (REG. CE 648/2004): tra 5% e 15%: Policarbossilati") i zwróć go w "raw_composition_text" oraz znormalizowany po angielsku w "inci".`;
+    }
+    return prompt;
+}
+
 function mergeProEscalationResult(baseResult, proResult) {
+    const mergedRawComp = proResult.raw_composition_text || baseResult.raw_composition_text || null;
+    const mergedInci = proResult.inci || baseResult.inci || null;
     return {
         ...baseResult,
         ...proResult,
-        inci: proResult.inci || baseResult.inci,
+        has_ingredients_label: Boolean(
+            proResult.has_ingredients_label ||
+            baseResult.has_ingredients_label ||
+            mergedInci ||
+            mergedRawComp
+        ),
+        inci: mergedInci,
+        raw_composition_text: mergedRawComp,
         warnings: proResult.warnings || baseResult.warnings,
         clp_pictograms: Array.isArray(proResult.clp_pictograms) && proResult.clp_pictograms.length > 0
             ? proResult.clp_pictograms
@@ -814,15 +871,13 @@ function buildBackPackParsedOutput(result, {
     let validPictograms = [];
     const pimFeatures = {};
 
-    if (result.has_ingredients_label && result.inci && typeof result.inci === 'string') {
-        const cleanedInci = normalizeInciToLegalEnglish(result.inci.trim());
-        const itemCount = (cleanedInci.match(/[,;]/g) || []).length + 1;
-        if ((itemCount >= 2 || /contains:|zawiera:|surfactants|środki powierzchniowo czynne|konserwant|preservative|isothiazol|benzisothiazol|sodium|acid|aqua|alcohol|peroxide|hypochlorite/i.test(cleanedInci)) && baselinkerExtract.isValidInciValue(cleanedInci)) {
-            validInci = cleanedInci;
-            pimFeatures['Skład/INCI'] = validInci;
-        } else {
-            onLog(`[VISION BACK-PACK OCR INFO] Zdjęcie${label} zawierało tekst składu, ale nie spełnia on wymogów strukturalnych INCI (liczba: ${itemCount}).`);
-        }
+    const { validInci: resolvedInci, rejectedSnippet } = resolveNormalizedBackPackInci(result);
+    if (resolvedInci) {
+        validInci = resolvedInci;
+        pimFeatures['Skład/INCI'] = validInci;
+    } else if (rejectedSnippet) {
+        const itemCount = (rejectedSnippet.match(/[,;]/g) || []).length + 1;
+        onLog(`[VISION BACK-PACK OCR INFO] Zdjęcie${label} zawierało tekst składu, ale nie spełnia on wymogów strukturalnych INCI (liczba: ${itemCount}, fragment: "${rejectedSnippet.substring(0, 120)}").`);
     }
 
     if (Array.isArray(result.clp_pictograms) && result.clp_pictograms.length > 0) {
@@ -1119,7 +1174,8 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                     frontYieldVal,
                     isLowResolution: anyLowResolution,
                     width: minResSide?.width ?? null,
-                    height: minResSide?.height ?? null
+                    height: minResSide?.height ?? null,
+                    productName: options?.productName || frontCtx?.['Nazwa produktu (Etykieta Front)'] || ''
                 });
 
                 if (result && escalationReasons.length > 0 && options.disableProEscalation !== true) {
@@ -1129,7 +1185,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                         const proRes = await aiWrapper.callAgentWithTelemetry({
                             agentId: '0_pro',
                             systemInstruction: BACK_PACK_INCI_PROMPT,
-                            prompt: `${backPromptText}\n\nUWAGA AUDYTORA JAKOŚCI: Pierwszy odczyt oznaczył niepewność (${escalationReasons.map(r => r.split(':')[0]).join(', ')}). Zweryfikuj uważnie załączone zdjęcia wszystkich ścianek i zbliżenia etykiety. Jeśli konkretne cyfry nakrętki lub komórek tabeli są na obrazie nieostre albo nieczytelne, KATEGORYCZNIE NIE ZGADUJ — ustaw cap_capacity_legible: false oraz/lub dosage_table_legibility: "LOW_UNREADABLE".`,
+                            prompt: buildProEscalationPrompt(backPromptText, escalationReasons, true),
                             schema: backPackInciSchema,
                             images: proImages,
                             onLog
@@ -1255,7 +1311,8 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                 frontYieldVal,
                 isLowResolution: prepared.isLowResolution,
                 width: prepared.width,
-                height: prepared.height
+                height: prepared.height,
+                productName: options?.productName || frontCtx?.['Nazwa produktu (Etykieta Front)'] || ''
             });
 
             if (result && escalationReasons.length > 0 && options.disableProEscalation !== true) {
@@ -1265,7 +1322,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                     const proPayload = {
                         agentId: '0_pro',
                         systemInstruction: BACK_PACK_INCI_PROMPT,
-                        prompt: `${backPromptText}\n\nUWAGA AUDYTORA JAKOŚCI: Pierwszy odczyt oznaczył niepewność (${escalationReasons.map(r => r.split(':')[0]).join(', ')}). Zweryfikuj uważnie załączone zbliżenia etykiety. Jeśli konkretne cyfry nakrętki lub komórek tabeli są na obrazie nieostre albo nieczytelne, KATEGORYCZNIE NIE ZGADUJ — ustaw cap_capacity_legible: false oraz/lub dosage_table_legibility: "LOW_UNREADABLE".`,
+                        prompt: buildProEscalationPrompt(backPromptText, escalationReasons, false),
                         schema: backPackInciSchema,
                         onLog
                     };
@@ -1369,6 +1426,9 @@ module.exports = {
     prepareFrontLabelImage,
     prepareBackLabelImageSet,
     capMultimodalImagePayload,
+    resolveNormalizedBackPackInci,
+    evaluateBackPackEscalationReasons,
+    buildBackPackParsedOutput,
     sanitizeVisionFrontText,
     sanitizeVisionOfficialName,
     FRONT_VISION_PROMPT,
