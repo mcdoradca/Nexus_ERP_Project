@@ -628,6 +628,17 @@ function buildCechyDodatkoweCandidates({
 }
 
 /**
+ * Wykrywa, czy etykieta lub klasyfikacja CLP deklaruje zagrożenie dla skóry lub działanie żrące/uczulające,
+ * wykluczające ustawienie parametru Allegro "Bezpieczny dla skóry: Tak".
+ */
+function hasSkinOrCorrosiveClpHazard({ warningsText = '', clpPictograms = '', hPhrases = [] } = {}) {
+    const hJoined = Array.isArray(hPhrases) ? hPhrases.join(' ') : String(hPhrases || '');
+    const combined = `${warningsText || ''} ${clpPictograms || ''} ${hJoined}`.trim();
+    if (!combined) return false;
+    return /(?:\b(?:H314|H315|H317|GHS05|P280)\b|reakcj[aęiy]\s+alergiczn[aąe]\s+skóry|działa\s+drażniąco\s+na\s+skórę|powoduje\s+poważne\s+oparzenia\s+skóry|powoduje\s+poważne\s+uszkodzenie\s+oczu|stosować\s+rękawice\s+ochronne)/i.test(combined);
+}
+
+/**
  * Deterministycznie mapuje cechy odczytane z opakowania (Vision Front/Back) i z twardych pól PIM
  * na konkretny schemat kategorii Allegro (`allegroSchema`).
  * - NIGDY nie nadpisuje niepustych wartości już obecnych w `currentFeatures`.
@@ -834,6 +845,21 @@ function mapPackagingFeaturesToAllegroSchema({
         formInfo
     });
 
+    const hasSkinHazard = hasSkinOrCorrosiveClpHazard({
+        warningsText: [
+            vBack['Ostrzeżenia (Etykieta)'],
+            vFront['Ostrzeżenia (Etykieta)'],
+            hintFeatures['Ostrzeżenia (Etykieta)'],
+            hintFeatures['Ostrzeżenia']
+        ].filter(Boolean).join(' '),
+        clpPictograms: [
+            vBack['Piktogramy CLP (Etykieta)'],
+            vFront['Piktogramy CLP (Etykieta)'],
+            hintFeatures['Piktogramy CLP (Etykieta)'],
+            hintFeatures['Piktogramy CLP']
+        ].filter(Boolean).join(' ')
+    });
+
     for (const param of schema) {
         if (!param || !param.name) continue;
         const paramName = param.name;
@@ -980,6 +1006,18 @@ function mapPackagingFeaturesToAllegroSchema({
                     overriddenParams[paramName] = { from: prevVal, to: mergedStr, reason: 'label_traits_merged' };
                     continue;
                 }
+            } else if (normParamName.includes('bezpieczny dla skory') && hasSkinHazard && /^(?:tak|true|yes)$/i.test(String(existingRawVal).trim())) {
+                const noOption = isDict ? matchDictionaryOption(['Nie'], param.dictionary) : 'Nie';
+                if (noOption) {
+                    shouldOverrideExistingWithLabel = true;
+                    overrideExistingKey = existingKey;
+                    overrideReason = 'clp_skin_hazard_contradicts_safe_for_skin';
+                } else {
+                    delete baseFeatures[existingKey];
+                    if (existingKey !== paramName) delete baseFeatures[paramName];
+                    cleanedInvalidParams.push(paramName);
+                    continue;
+                }
             }
 
             if (!shouldOverrideExistingWithLabel) {
@@ -1124,6 +1162,8 @@ function mapPackagingFeaturesToAllegroSchema({
                 const matched = matchDictionaryOption(traitCandidates, param.dictionary, { multipleChoices: true });
                 resolvedValue = Array.isArray(matched) ? matched.join(', ') : matched;
             }
+        } else if (normParamName.includes('bezpieczny dla skory') && hasSkinHazard) {
+            resolvedValue = isDict ? matchDictionaryOption(['Nie'], param.dictionary) : 'Nie';
         }
 
         if (resolvedValue !== null && (param.type === 'integer' || param.type === 'float')) {
@@ -1166,6 +1206,7 @@ function mapPackagingFeaturesToAllegroSchema({
 
 module.exports = {
     mapPackagingFeaturesToAllegroSchema,
+    hasSkinOrCorrosiveClpHazard,
     matchDictionaryOption,
     parseQuantityToUnit,
     normalizeUnitToken,

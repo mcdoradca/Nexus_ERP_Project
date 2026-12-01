@@ -719,8 +719,8 @@ function sanitizeHtmlClaimsAndStopwords(htmlStr, context = {}) {
 
     // --- KROK G2: TARCZA PRZECIW HALUCYNACJI PRZEMYSŁOWEGO ŚOI (MASKI / GOGLE / OKULARY) W CHEMII DOMOWEJ ---
     const labelTextForPpe = `${context?.pimWarnings || ''} ${context?.pimUsage || ''}`;
-    const hasCorrosiveH314OrH318 = /\b(?:H314|H318)\b/i.test(`${labelTextForPpe} ${res}`);
-    if (!/(?:mask[ęięa]\s+ochronn|półmask|respirator|gogl[ei]\s+ochronn|okular[yów]\s+ochronn)/i.test(labelTextForPpe)) {
+    const hasCorrosiveH314OrH318 = /\b(?:H314|H318|GHS05)\b|powoduje\s+poważne\s+uszkodzenie\s+oczu|powoduje\s+poważne\s+oparzenia\s+skóry|ochron[ęy]\s+oczu/i.test(`${labelTextForPpe} ${res}`);
+    if (!context?.isSafetySection && !/(?:mask[ęięa]\s+ochronn|półmask|respirator|gogl[ei]\s+ochronn|okular[yów]\s+ochronn)/i.test(labelTextForPpe)) {
         res = res
             .replace(/(?:załóż|założyć|stosuj|stosować|używaj|używać)\s+(?:rękawice\s+ochronne\s*,\s*)?(?:maskę(?:\s+ochronną)?|półmaskę|respirator)\s+(?:oraz|i)\s+(?:okulary|gogle)(?:\s+ochronne)?/gi, 'załóż rękawice ochronne i zadbaj o wietrzenie pomieszczenia')
             .replace(/(?:załóż|założyć|stosuj|stosować|używaj|używać)\s+(?:okulary|gogle)(?:\s+ochronne)?\s+(?:oraz|i)\s+(?:maskę(?:\s+ochronną)?|półmaskę|respirator)/gi, 'załóż rękawice ochronne i zadbaj o wietrzenie pomieszczenia')
@@ -1642,13 +1642,23 @@ function buildDeterministicSection6({
     const hasCorrosiveIngestionPhrase = resolvedWarnings.some(w => /\b(?:P301\+P330\+P331|H314|NIE\s+wywoływać\s+wymiotów)\b/i.test(String(w)));
     const hasCorrosiveSkinPhrase = resolvedWarnings.some(w => /\b(?:P303\+P361\+P353|P303)\b/i.test(String(w)));
 
+    const rawLabelWarningsForS6 = String(
+        features?.['Ostrzeżenia (Etykieta)'] ||
+        features?.['Ostrzeżenia'] ||
+        visionFeatures?.['Ostrzeżenia (Etykieta)'] ||
+        ''
+    ).trim();
+    const hasLabelClpBlock = gpsrSafetyService.hasCompleteBackLabelClp(rawLabelWarningsForS6);
+    const labelDeclaresNoSwallow = /nie\s+połykać|non\s+ingerire|do\s+not\s+swallow/i.test(rawLabelWarningsForS6);
+
     for (const rawW of resolvedWarnings) {
         if (!rawW || typeof rawW !== 'string') continue;
         let cleanW = sanitizeHtmlClaimsAndStopwords(rawW.trim(), {
             productName,
             inci,
             detergentComposition,
-            pimWarnings: resolvedWarnings.join(' ')
+            pimWarnings: rawLabelWarningsForS6 || resolvedWarnings.join(' '),
+            isSafetySection: true
         })
             .replace(/<\/?(?:li|b|strong)[^>]*>/gi, '')
             .replace(/^(?:➡️|⚠️|🛡️|\*|-)\s*/g, '')
@@ -1695,7 +1705,8 @@ function buildDeterministicSection6({
         listItems.push(`${labelTag}${cleanW}</li>`);
     }
 
-    // Umieszczamy "Nie połykać." w grupie prewencyjnej (bezpośrednio po P102), nigdy między procedurami ratunkowymi P3xx
+    // Umieszczamy "Nie połykać." w grupie prewencyjnej (bezpośrednio po P102), nigdy między procedurami ratunkowymi P3xx.
+    // Gdy etykieta dostarcza pełny blok CLP bez "Nie połykać", nie dopowiadamy tego zwrotu sztucznie.
     const hasClassifiedHazardInList = listItems.some(li => /\b(?:H314|H315|H318|H319|P301)\b/i.test(li));
     const existingSwallowIdx = listItems.findIndex(li => />\s*Nie\s+połykać\.?\s*<\/li>/i.test(li));
     const p102Idx = listItems.findIndex(li => /\bP102\b/i.test(li));
@@ -1703,7 +1714,7 @@ function buildDeterministicSection6({
         const [swallowItem] = listItems.splice(existingSwallowIdx, 1);
         const newP102Idx = listItems.findIndex(li => /\bP102\b/i.test(li));
         listItems.splice(newP102Idx + 1, 0, swallowItem);
-    } else if (resolvedIsChemical && hasClassifiedHazardInList && existingSwallowIdx === -1 && !listItems.some(li => /Nie\s+połykać/i.test(li))) {
+    } else if (resolvedIsChemical && hasClassifiedHazardInList && (!hasLabelClpBlock || labelDeclaresNoSwallow) && existingSwallowIdx === -1 && !listItems.some(li => /Nie\s+połykać/i.test(li))) {
         const insertAt = p102Idx !== -1 ? p102Idx + 1 : 0;
         listItems.splice(insertAt, 0, `${labelTag}Nie połykać.</li>`);
     }

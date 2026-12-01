@@ -1113,6 +1113,7 @@ async function autofillMissingParameters(ean, productName, currentFeatures = {},
 
     const {
         mapPackagingFeaturesToAllegroSchema,
+        hasSkinOrCorrosiveClpHazard,
         matchDictionaryOption,
         normalizeNumericValueForAllegroParam
     } = require('../offer-optimizer-v2/services/allegro-param-automapper.service');
@@ -1126,6 +1127,19 @@ async function autofillMissingParameters(ean, productName, currentFeatures = {},
     });
 
     const resultFeatures = { ...detRes.updatedFeatures };
+    const hasSkinHazard = hasSkinOrCorrosiveClpHazard({
+        warningsText: [
+            extractedLabelBack['Ostrzeżenia (Etykieta)'],
+            extractedLabelFront['Ostrzeżenia (Etykieta)'],
+            resultFeatures['Ostrzeżenia (Etykieta)'],
+            resultFeatures['Ostrzeżenia']
+        ].filter(Boolean).join(' '),
+        clpPictograms: [
+            extractedLabelBack['Piktogramy CLP (Etykieta)'],
+            resultFeatures['Piktogramy CLP (Etykieta)'],
+            resultFeatures['Piktogramy CLP']
+        ].filter(Boolean).join(' ')
+    });
     const missingRequiredParams = schema.filter(p => {
         if (!p || !p.required) return false;
         const val = resultFeatures[p.name];
@@ -1149,10 +1163,13 @@ async function autofillMissingParameters(ean, productName, currentFeatures = {},
         const verifiedFormRule = verifiedForm.isVerifiedFromLabel && verifiedForm.canonicalForm
             ? `\nBEZWZGLĘDNA REGUŁA ETYKIETY: Etykieta produktu potwierdza postać fizyczną "${verifiedForm.canonicalForm}" (powód: ${verifiedForm.reason}). Jeśli wśród parametrów jest "Postać" lub "Typ", bezwzględny ZAKAZ zwracania "żel" gdy etykieta wskazuje "płyn".`
             : '';
+        const skinHazardRule = hasSkinHazard
+            ? `\nZAKAZ SPRZECZNOŚCI CLP: Etykieta zawiera ostrzeżenia o zagrożeniu skóry/żrącym działaniu (H314/H315/H317/GHS05/P280) — dla parametru "Bezpieczny dla skóry" ZAKAZ zwracania "Tak" (zwróć "Nie" lub null).`
+            : '';
 
         const prompt = `Dopasuj brakujące wymagane parametry Allegro wyłącznie na podstawie znanych faktów produktu. Nie zgaduj danych spoza faktów (w razie braku zwróć null).\n` +
             `Produkt: ${productName || ''}\nEAN: ${ean || ''}\nZnane cechy PIM/Vision: ${JSON.stringify(resultFeatures)}\n` +
-            `Brakujące parametry i słowniki: ${JSON.stringify(schemaSummary)}${verifiedFormRule}\n` +
+            `Brakujące parametry i słowniki: ${JSON.stringify(schemaSummary)}${verifiedFormRule}${skinHazardRule}\n` +
             `ZASADA POLA ZAPACH: do "Zapach" / "Nuta zapachowa" wpisuj wyłącznie rzeczywistą polską nutę zapachową (NIGDY funkcji/wariantów typu "Pulito Profondo", "Total Black", "delikatny", "uniwersalny" — w razie braku zwróć null).\n` +
             `Zwróć JSON: { "features": { "NazwaParametru": "Wartość_ze_słownika_lub_tekst" } }.`;
 
@@ -1176,6 +1193,16 @@ async function autofillMissingParameters(ean, productName, currentFeatures = {},
             if (resultFeatures[param.name] && String(resultFeatures[param.name]).trim() !== '') continue;
             const normPName = String(param.name || '').toLowerCase().trim();
             const isScentParam = normPName === 'zapach' || normPName === 'nuta zapachowa';
+
+            if (normPName.includes('bezpieczny dla skóry') && hasSkinHazard && /^(?:tak|true|yes)$/i.test(String(candidate).trim())) {
+                if (param.type === 'dictionary' && Array.isArray(param.dictionary) && param.dictionary.length > 0) {
+                    const matchedNo = matchDictionaryOption(['Nie'], param.dictionary, { multipleChoices: false });
+                    if (matchedNo) resultFeatures[param.name] = matchedNo;
+                } else {
+                    resultFeatures[param.name] = 'Nie';
+                }
+                continue;
+            }
 
             if (isScentParam) {
                 const scentCheck = sanitizeScentValue(candidate);

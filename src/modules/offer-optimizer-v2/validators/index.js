@@ -224,7 +224,7 @@ function emoji_structure_check(html) {
     return { valid: errors.length === 0, errors };
 }
 
-const LILIAL_REGEX = /\b(butylphenyl[\s-]*methylpropional|lilial|p[\s-]*bmhca|2-\(4-tert-butylbenzyl\)propionaldehyde)\b/i;
+const LILIAL_REGEX = /(?<![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9])(?:butylphenyl[\s-]*methylpropional|lilial|p[\s-]*bmhca|2-\(4-tert-butylbenzyl\)propionaldehyde|3-\(4-tert-but(?:yl|il)o?(?:phenyl|fenil|fenylo)\)\s*-?\s*2-met(?:hyl|il|ylo)propanal[e]?)(?![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9])/i;
 
 function hasBannedLilial(str) {
     if (!str || typeof str !== 'string') return false;
@@ -237,7 +237,8 @@ function gate_ingredients(inci_list) {
     
     const gate1 = [
         'perboric acid, sodium salt', 'trimethylbenzoyl diphenylphosphine oxide', 'tpo', 'n,n-dimethyl-p-toluidine', 'tetrabromobisphenol-a', 'dibutyltin oxide', '4-methylbenzylidene camphor', '4-mbc', 'benzophenone-2', 'bp-2', 'benzophenone-5', 'bp-5', 'titanium dioxide (nano)', 'hydrated silica (nano)', 'silica silylate (nano)', 'silver (nano)',
-        'butylphenyl methylpropional', 'lilial', 'p-bmhca', '2-(4-tert-butylbenzyl)propionaldehyde'
+        'butylphenyl methylpropional', 'lilial', 'p-bmhca', '2-(4-tert-butylbenzyl)propionaldehyde',
+        '3-(4-tert-butylphenyl)-2-methylpropanal', '3-(4-tert-butilfenil)-2-metilpropanale', '3-(4-tert-butylofenylo)-2-metylopropanal'
     ];
     const gate2 = [
         'ketoconazole', 'climbazole', 'clotrimazole', 'miconazole', 'hydroquinone', 'tretinoin', 'adapalene', 'isotretinoin', 'egf', 'fgf', 'erythromycin', 'clindamycin', 'neomycin', 'corticosteroids', 'hydrocortisone'
@@ -737,7 +738,13 @@ function validate_section6_compliance(html, options = {}) {
         errors.push('Missing mandatory P280 eye protection statement for H319/H318 classification');
     }
 
-    if (hasEyeIrritation && !html.includes('P264')) {
+    const rawLabelWForS6 = String(options.pim_warnings || '').trim();
+    const hasCompleteLabelWithoutP264 = Boolean(
+        rawLabelWForS6 &&
+        gpsrSafetyService.hasCompleteBackLabelClp(rawLabelWForS6) &&
+        !/\bP264\b|dokładnie\s+umyć\s+ręce/i.test(rawLabelWForS6)
+    );
+    if (hasEyeIrritation && !hasCompleteLabelWithoutP264 && !html.includes('P264')) {
         errors.push('Missing mandatory P264 hand washing statement for H319/H318 classification');
     }
 
@@ -871,13 +878,18 @@ function validate_domain_and_chemical_logic(sectionsObj = {}, context = {}) {
         errors.push('[Medical Whitelisting CLP] W Sekcji 6 użyto zakazanego słowa "KONTAKTU/KONTATKU ZE SKÓRĄ" zamiast "W PRZYPADKU STYCZNOŚCI ZE SKÓRĄ".');
     }
 
-    // 6. Obowiązkowe ostrzeżenie "Nie połykać." w sklasyfikowanej chemii gospodarczej (z poszanowaniem łagodnych produktów z etykietą 1:1 bez klasyfikacji CLP H3xx)
-    const rawLabelW = String(context.pimWarnings || '').trim();
+    // 6. Obowiązkowe ostrzeżenie "Nie połykać." w sklasyfikowanej chemii gospodarczej (z poszanowaniem etykiety 1:1 i łagodnych produktów bez H3xx)
+    const rawLabelW = String(context.pimWarnings || context.features?.['Ostrzeżenia (Etykieta)'] || context.features?.['Ostrzeżenia'] || '').trim();
     const isMildUnclassifiedWithExplicitLabel = Boolean(
         rawLabelW.length >= 10 &&
         !/(?:\bH3\d{2}\b|\bP301\b|uwaga|niebezpieczeństwo|attenzion|pericol|danger|warning|nie\s+połykać|non\s+ingerire|do\s+not\s+swallow|połknięc)/i.test(`${rawLabelW} ${s6}`)
     );
-    if (context.isChemical && !isMildUnclassifiedWithExplicitLabel && s6 && !/nie\s+połykać/i.test(s6)) {
+    const hasCompleteLabelWithoutNoSwallow = Boolean(
+        rawLabelW &&
+        gpsrSafetyService.hasCompleteBackLabelClp(rawLabelW) &&
+        !/nie\s+połykać|non\s+ingerire|do\s+not\s+swallow/i.test(rawLabelW)
+    );
+    if (context.isChemical && !isMildUnclassifiedWithExplicitLabel && !hasCompleteLabelWithoutNoSwallow && s6 && !/nie\s+połykać/i.test(s6)) {
         errors.push('[Brak ostrzeżenia BHP] W Sekcji 6 brakuje obowiązkowego ostrzeżenia "Nie połykać.".');
     }
 
@@ -962,9 +974,9 @@ function validate_domain_and_chemical_logic(sectionsObj = {}, context = {}) {
     }
 
     // 16. Zakaz halucynacji przemysłowego ŚOI (maski przeciwpyłowe/gazowe, gogle, okulary ochronne) w chemii domowej spoza etykiety
-    const pimLabelText = `${context.pimWarnings || ''} ${context.pimUsage || ''}`;
-    const labelExplicitlyRequiresMaskOrGoggles = /(?:mask[ęięa]\s+ochronn|półmask|respirator|gogl[ei]\s+ochronn|okular[yów]\s+ochronn|ochronę\s+oczu\s*\/\s*ochronę\s+twarzy)/i.test(pimLabelText);
-    if (!labelExplicitlyRequiresMaskOrGoggles && /(?:mask[ęięa]\s+ochronn|półmask|respirator|gogl[ei]\s+ochronn|okular[yów]\s+ochronn|ochronę\s+oczu\s*\/\s*ochronę\s+twarzy)/i.test(allHtml)) {
+    const pimLabelText = `${context.pimWarnings || context.features?.['Ostrzeżenia (Etykieta)'] || context.features?.['Ostrzeżenia'] || ''} ${context.pimUsage || context.features?.['Sposób użycia (Etykieta)'] || context.features?.['Sposób użycia'] || ''}`;
+    const labelExplicitlyRequiresMaskOrGoggles = /(?:mask[ęięa]\s+ochronn|półmask|respirator|gogl[ei]\s+ochronn|okular[yów]\s+ochronn|ochron[ęy]\s+oczu\s*(?:\/|\bi\b)\s*(?:ochron[ęy]\s+)?twarzy)/i.test(pimLabelText);
+    if (!labelExplicitlyRequiresMaskOrGoggles && /(?:mask[ęięa]\s+ochronn|półmask|respirator|gogl[ei]\s+ochronn|okular[yów]\s+ochronn|ochron[ęy]\s+oczu\s*(?:\/|\bi\b)\s*(?:ochron[ęy]\s+)?twarzy)/i.test(allHtml)) {
         errors.push('[Halucynacja BHP / Nadmiarowa ochrona] W opisie chemii domowej pojawił się nieuzasadniony wymóg zakładania maski ochronnej, gogli lub okularów ochronnych spoza etykiety produktu (wymagane wyłącznie rękawice ochronne i wietrzenie pomieszczenia, chyba że etykieta stanowi inaczej).');
     }
 

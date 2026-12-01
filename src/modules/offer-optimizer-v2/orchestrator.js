@@ -306,17 +306,12 @@ const sanitizeSection6Html = (htmlStr) => {
     // 6. Standaryzacja zwrotu EUH208 / EUH206
     res = res.replace(/(EUH208|EUH206)\s*:/gi, '$1 –');
 
-    // 7. Normalizacja P280: w chemii domowej zachowujemy wymóg rękawic ochronnych,
-    // przy czym dla H314/H318 dopuszczamy ochronę oczu jeśli wynika z etykiety/klasyfikacji
-    const hasSevereCorrosiveInS6 = /\b(?:H314|H318)\b/i.test(res);
-    res = res.replace(/<li[^>]*>\s*(?:➡️|⚠️|🛡️|\*|-)?\s*(?:<(?:b|strong)>[^<]*<\/(?:b|strong)>\s*)?P280\s*[–:-]\s*([^<]*)<\/li>\s*/gi, (match, body) => {
-        if (/rękawic/i.test(body)) {
-            if (hasSevereCorrosiveInS6 && /ochron[ęy]\s+oczu/i.test(body)) {
-                return '<li>➡️ <b>Ostrzeżenie CLP/GPSR:</b> P280 – Stosować rękawice ochronne i ochronę oczu.</li>\n';
-            }
-            return '<li>➡️ <b>Ostrzeżenie CLP/GPSR:</b> P280 – Stosować rękawice ochronne.</li>\n';
-        }
-        return '';
+    // 7. Normalizacja formatu P280 z bezwzględnym zachowaniem treści 1:1 z etykiety (bez ucinania ochrony oczu/twarzy)
+    res = res.replace(/<li[^>]*>\s*(?:➡️|⚠️|🛡️|\*|-)?\s*(?:<(?:b|strong)>[^<]*<\/(?:b|strong)>\s*)?P280\s*[–:-]\s*([^<]+)<\/li>\s*/gi, (match, body) => {
+        const cleanBody = String(body || '').replace(/\s+/g, ' ').trim();
+        if (!cleanBody) return '';
+        const normalizedBody = /[.!?]$/.test(cleanBody) ? cleanBody : `${cleanBody}.`;
+        return `<li>➡️ <b>Ostrzeżenie CLP/GPSR:</b> P280 – ${normalizedBody}</li>\n`;
     });
 
     // 7a. Scalenie urwanej procedury P303+P361+P353 do pełnej kanonicznej formuły CLP
@@ -411,7 +406,7 @@ const sanitizeSection6Html = (htmlStr) => {
 
     // 8b. Dla łagodnych nieklasyfikowanych mieszanin chemicznych (posiadających wyłącznie P101/P102/P103/EUH208, bez H314/H315/H318/H319 i bez hasła ostrzegawczego)
     // usuwamy ewentualne dopisane patchem LLM zwroty P301+P312 oraz "Nie połykać." spoza etykiety:
-    const hasClassifiedHazardInHtml = /\b(?:H314|H315|H318|H319|Hasło\s+ostrzegawcze)\b/i.test(res);
+    const hasClassifiedHazardInHtml = /\b(?:H314|H315|H317|H318|H319|H411|H412|GHS05|GHS07|GHS09|Hasło\s+ostrzegawcze)\b|Powoduje\s+poważne\s+uszkodzenie\s+oczu|Powoduje\s+poważne\s+oparzenia\s+skóry/i.test(res);
     if (!hasClassifiedHazardInHtml && /Ostrzeżenie\s+CLP\/GPSR/i.test(res)) {
         res = res.replace(/<li[^>]*>\s*(?:➡️|⚠️|🛡️|\*|-)?\s*(?:<(?:b|strong)>[^<]*<\/(?:b|strong)>\s*)?(?:P301\+P312\b[^<]*|Nie\s+połykać\.?\s*)<\/li>\s*/gi, '');
         res = res.replace(/(<p[^>]*>[\s\S]*?)\s*Nie\s+połykać\.?\s*([\s\S]*?<\/p>)/gi, '$1$2');
@@ -718,7 +713,8 @@ const computeComplianceAuditForSections = (sectionsObj = {}, ctx = {}) => {
     const s6Check = validate_section6_compliance(sectionsObj?.section_6_html, {
         has_eye_irritation: ctx.hasEyeIrritation,
         has_sensitizers: ctx.hasSensitizers,
-        is_chemical: ctx.isChemical
+        is_chemical: ctx.isChemical,
+        pim_warnings: ctx.pimWarnings
     });
     const s3Check = validate_section3_ingredients_closed_world(sectionsObj?.section_3_html, ctx.allowedSourcesList || []);
     const domainCheck = validate_domain_and_chemical_logic(sectionsObj || {}, {
@@ -3034,13 +3030,13 @@ class Orchestrator {
                 for (const rawW of this.state.mandatory_clp_warnings) {
                     const w = gpsrSafetyService.normalizeClpPhraseText(String(rawW || ''));
                     if (!w || gpsrSafetyService.isOrphanClpOrRawIngredientFragment(w)) continue;
-                    if (/^(?:P101|P102|P103|P264|P280|P301|P302|P303|P305|P337|H314|H315|H318|H319|EUH206|EUH208|Zawiera\b|Contains\b|Contiene\b)/i.test(w)) {
+                    if (/^(?:P101|P102|P103|P264|P280|P301|P302|P303|P305|P310|P337|P501|H314|H315|H317|H318|H319|H411|H412|EUH206|EUH208|Zawiera\b|Contains\b|Contiene\b)/i.test(w)) {
                         if (/^P103\b/i.test(w) && !gpsrBaseline.warnings.some(bw => /\bP103\b/i.test(bw))) {
                             gpsrBaseline.warnings.push("P103 – Uważnie przeczytać wszystkie instrukcje i zastosować się do nich.");
                         }
                         continue;
                     }
-                    if (/(?:pokazać pojemnik lub etykietę|chronić przed dziećmi|uważnie przeczytać wszystkie instrukcje|dokładnie umyć ręce|nie połykać|dostania się do oczu|styczności ze skórą|kontaktu ze skórą|działa drażniąco na oczy|reakcji alergicznej|izotiazol|isothiazol|niebezpieczne gazy|wywoływać wymiotów)/i.test(w)) {
+                    if (/(?:pokazać pojemnik lub etykietę|chronić przed dziećmi|uważnie przeczytać wszystkie instrukcje|dokładnie umyć ręce|nie połykać|dostania się do oczu|styczności ze skórą|kontaktu ze skórą|działa drażniąco na oczy|poważne uszkodzenie oczu|poważne oparzenia skóry|reakcję alergiczną skóry|organizmy wodne|zawartość\/pojemnik usuwać|ośrodkiem zatruć|reakcji alergicznej|izotiazol|isothiazol|niebezpieczne gazy|wywoływać wymiotów)/i.test(w)) {
                         continue;
                     }
                     const codePrefix = w.match(/^(P\d{3}(?:\+P\d{3})*|H\d{3}(?:\+H\d{3})*|EUH\d{3})\b/i);

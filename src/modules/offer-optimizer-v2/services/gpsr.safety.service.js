@@ -104,6 +104,73 @@ class GpsrSafetyService {
         return `Piktogram zagrożenia – ${this.clpPictogramLabels[upper] || upper}.`;
     }
 
+    /**
+     * Rozpoznaje pełny, zweryfikowany blok CLP odczytany z tylnej etykiety producenta
+     * (hasło ostrzegawcze lub zagrożenie H + co najmniej 2 grupy zwrotów ostrożności P).
+     */
+    hasCompleteBackLabelClp(rawPimWarnings = '') {
+        if (!rawPimWarnings || typeof rawPimWarnings !== 'string' || rawPimWarnings.trim().length < 25) {
+            return false;
+        }
+        const hasHazardOrSignal = /(?:niebezpieczeństwo|pericolo|danger|uwaga|attenzione|warning|\bH[234]\d{2}\b|powoduje\s+poważne\s+uszkodzenie\s+oczu|powoduje\s+poważne\s+oparzenia\s+skóry|działa\s+drażniąco\s+na\s+(?:skórę\s+i\s+)?oczy|działa\s+drażniąco\s+na\s+skórę|może\s+powodować\s+reakcję\s+alergiczną\s+skóry|działa\s+(?:toksycznie|szkodliwie)\s+na\s+organizmy\s+wodne)/i.test(rawPimWarnings);
+        if (!hasHazardOrSignal) return false;
+
+        const pGroups = [
+            /\bP101\b|pokazać\s+pojemnik\s+lub\s+etykietę/i,
+            /\bP102\b|chronić\s+przed\s+dziećmi/i,
+            /\bP103\b|uważnie\s+przeczytać\s+wszystkie\s+instrukcje/i,
+            /\bP264\b|dokładnie\s+umyć\s+ręce/i,
+            /\bP280\b|stosować\s+(?:rękawice\s+ochronne|ochronę\s+oczu|odzież\s+ochronną)/i,
+            /\bP301\b|w\s+przypadku\s+połknięcia|nie\s+wywoływać\s+wymiotów/i,
+            /\bP30[23]\b|(?:styczności|kontaktu)\s+ze\s+skórą/i,
+            /\bP305\b|dostania\s+się\s+do\s+oczu/i,
+            /\bP310\b|natychmiast\s+skontaktować\s+się\s+z\s+ośrodkiem\s+zatruć/i,
+            /\bP337\b|utrzymywania\s+się\s+działania\s+drażniącego/i,
+            /\bP501\b|zawartość\s*\/\s*pojemnik\s+usuwać/i,
+            /nie\s+wdychać|nie\s+mieszać|nie\s+połykać/i
+        ];
+        let pMatchCount = 0;
+        for (const re of pGroups) {
+            if (re.test(rawPimWarnings)) pMatchCount++;
+            if (pMatchCount >= 2) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Wyodrębnia dokładną treść zwrotu P280 bezpośrednio z odczytu etykiety producenta (bez ucinania ochrony oczu/twarzy).
+     */
+    extractExactLabelP280(rawPimWarnings = '') {
+        if (!rawPimWarnings || typeof rawPimWarnings !== 'string') return null;
+        const lines = rawPimWarnings.split(/\r?\n+/);
+        const candidates = [];
+        for (const line of lines) {
+            for (const s of this.splitWarningSentencesPreservingAbbreviations(line)) {
+                candidates.push(s);
+            }
+        }
+        for (const cand of candidates) {
+            const clean = String(cand || '')
+                .replace(/<\/?[a-zA-Z][^>]*>/g, '')
+                .replace(/^(?:➡️|⚠️|🛡️|\*|-)\s*/g, '')
+                .replace(/^(?:Ostrzeżenie\s+CLP\/GPSR|Ostrzeżenie\s+CLP)\s*:?\s*/i, '')
+                .trim();
+            if (!clean) continue;
+            if (/^\s*P280\b/i.test(clean) || /^Stosować\s+(?:rękawice\s+ochronne|ochronę\s+oczu|odzież\s+ochronną)/i.test(clean)) {
+                let body = clean
+                    .replace(/^P280\s*[–:-]?\s*/i, '')
+                    .replace(/\bDO OCZÓW\b/gi, 'DO OCZU')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+                if (!body) continue;
+                body = body.charAt(0).toUpperCase() + body.slice(1);
+                if (!/[.!?]$/.test(body)) body += '.';
+                return `P280 – ${body}`;
+            }
+        }
+        return null;
+    }
+
     splitWarningSentencesPreservingAbbreviations(rawClause) {
         if (!rawClause || typeof rawClause !== 'string') return [];
         const protectedText = rawClause
@@ -384,7 +451,7 @@ class GpsrSafetyService {
         const labelSafetyLower = `${rawPimWarnings} ${rawPimUsage}`.toLowerCase();
         const combinedContextLower = `${prodNameLower} ${featuresStr} ${rawInciLower} ${labelSafetyLower}`;
 
-        const isLaundryCapsules = /(kapsułk|kapsulk|capsule|pod[s]?)/i.test(prodNameLower) && 
+        const isLaundryCapsules = /(?<![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ])(?:kapsułk[a-ząćęłńóśźż]*|kapsulk[a-z]*|capsules?|pods?)(?![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ])/i.test(prodNameLower) &&
                                   /(prani|laundry|wash|detergent|tkanin)/i.test(prodNameLower);
         const isLaundryDetergent = /(płyn do prania|plyn do prania|zel do prania|żel do prania|proszek do prania|laundry|odplamiacz|płyn do płukania|plyn do plukania|lavatrice|bucato|ammorbidente|smacchiatore)/i.test(prodNameLower);
         const isAerosol = /(aerozol|spray|aerosol|atomizer|odświeżacz powietrza|odswiezacz powietrza)/i.test(prodNameLower) ||
@@ -496,9 +563,19 @@ class GpsrSafetyService {
         ];
         const splitPPhrases = this.splitCombinedPPhrases(rawPPhrases);
 
-        const hasEyeIrritation = combinedHPhrases.some(h => /H319|H318|H314/i.test(h)) || /\b(H319|H318|H314)\b/i.test(rawPimWarnings);
-        const hasSkinIrritationOrCorrosion = combinedHPhrases.some(h => /H314|H315/i.test(h)) || /\b(H314|H315)\b/i.test(rawPimWarnings);
-        const hasSevereCorrosionH314OrH318 = combinedHPhrases.some(h => /H314|H318/i.test(h)) || /\b(H314|H318)\b/i.test(rawPimWarnings) || /(?:ochron[ęy]\s+oczu|okulary\s+ochronne|gogle\s+ochronne)/i.test(rawPimWarnings);
+        const hasCompleteLabelClp = this.hasCompleteBackLabelClp(rawPimWarnings);
+        const exactLabelP280 = this.extractExactLabelP280(rawPimWarnings);
+        const labelHasEyeDamageH318 = /\bH318\b|powoduje\s+poważne\s+uszkodzenie\s+oczu|provoca\s+gravi\s+lesioni\s+oculari|causes\s+serious\s+eye\s+damage/i.test(rawPimWarnings);
+        const labelHasCorrosionH314 = /\bH314\b|powoduje\s+poważne\s+oparzenia\s+skóry/i.test(rawPimWarnings);
+        const labelHasSkinAllergyH317 = /\bH317\b|może\s+powodować\s+reakcję\s+alergiczną\s+skóry|può\s+provocare\s+una\s+reazione\s+allergica\s+cutanea/i.test(rawPimWarnings);
+        const labelHasSkinIrritH315 = /\bH315\b|działa\s+drażniąco\s+na\s+skórę/i.test(rawPimWarnings);
+        const labelHasEyeIrritH319 = /\bH319\b|działa\s+drażniąco\s+na\s+(?:skórę\s+i\s+)?oczy/i.test(rawPimWarnings);
+        const labelHasAquaticToxicH411 = /\bH411\b|działa\s+toksycznie\s+na\s+organizmy\s+wodne/i.test(rawPimWarnings);
+        const labelHasAquaticHarmfulH412 = /\bH412\b|działa\s+szkodliwie\s+na\s+organizmy\s+wodne/i.test(rawPimWarnings);
+
+        const hasEyeIrritation = combinedHPhrases.some(h => /H319|H318|H314/i.test(h)) || labelHasEyeDamageH318 || labelHasCorrosionH314 || /\bH319\b/i.test(rawPimWarnings);
+        const hasSkinIrritationOrCorrosion = combinedHPhrases.some(h => /H314|H315/i.test(h)) || labelHasCorrosionH314 || labelHasSkinIrritH315;
+        const hasSevereCorrosionH314OrH318 = combinedHPhrases.some(h => /H314|H318/i.test(h)) || labelHasCorrosionH314 || labelHasEyeDamageH318 || /(?:ochron[ęy]\s+oczu|okulary\s+ochronne|gogle\s+ochronne)/i.test(rawPimWarnings);
         const requiresProtectiveGloves = Boolean(
             hasExplicitGlovesOnLabel ||
             hasSkinIrritationOrCorrosion ||
@@ -573,7 +650,7 @@ class GpsrSafetyService {
             // 1. Hasło ostrzegawcze (DANGER / WARNING wg CLP) - format z myślnikiem wg standardu Allegro
             if (isClassifiedChemical) {
                 let signalWord = compliance?.clp_signal_word || 'UWAGA';
-                if (/niebezpieczeństwo|pericolo|danger|\bH314\b|\bH318\b/i.test(`${signalWord} ${rawPimWarnings} ${combinedHPhrases.join(' ')}`)) {
+                if (labelHasCorrosionH314 || labelHasEyeDamageH318 || /niebezpieczeństwo|pericolo|danger|\bH314\b|\bH318\b/i.test(`${signalWord} ${rawPimWarnings} ${combinedHPhrases.join(' ')}`)) {
                     signalWord = 'NIEBEZPIECZEŃSTWO';
                 } else {
                     signalWord = 'UWAGA';
@@ -581,10 +658,32 @@ class GpsrSafetyService {
                 warnings.push(`Hasło ostrzegawcze – ${signalWord}`);
             }
 
-            // 2. Zwroty wskazujące rodzaj zagrożenia (H-phrases)
+            // 2. Zwroty wskazujące rodzaj zagrożenia (H-phrases) — bezwzględne pierwszeństwo odczytu z etykiety
             if (isClassifiedChemical) {
                 detectedRisks.push('EYE_IRRITATION_H319');
-                if (combinedHPhrases.length > 0) {
+                if (hasCompleteLabelClp) {
+                    const labelHCodesAdded = new Set();
+                    const pushLabelH = (code, line) => {
+                        if (!labelHCodesAdded.has(code)) {
+                            labelHCodesAdded.add(code);
+                            warnings.push(line);
+                        }
+                    };
+                    if (labelHasCorrosionH314) pushLabelH('H314', 'H314 – Powoduje poważne oparzenia skóry oraz uszkodzenia oczu.');
+                    if (labelHasEyeDamageH318 && !labelHasCorrosionH314) pushLabelH('H318', 'H318 – Powoduje poważne uszkodzenie oczu.');
+                    if (labelHasSkinIrritH315 && !labelHasCorrosionH314) pushLabelH('H315', 'H315 – Działa drażniąco na skórę.');
+                    if (labelHasEyeIrritH319 && !labelHasCorrosionH314 && !labelHasEyeDamageH318) pushLabelH('H319', 'H319 – Działa drażniąco na oczy.');
+                    if (labelHasSkinAllergyH317) pushLabelH('H317', 'H317 – Może powodować reakcję alergiczną skóry.');
+                    if (labelHasAquaticToxicH411) pushLabelH('H411', 'H411 – Działa toksycznie na organizmy wodne, powodując długotrwałe skutki.');
+                    if (labelHasAquaticHarmfulH412) pushLabelH('H412', 'H412 – Działa szkodliwie na organizmy wodne, powodując długotrwałe skutki.');
+                    for (const h of combinedHPhrases) {
+                        const hMatch = String(h || '').match(/^(H\d{3})\b/i);
+                        if (hMatch && !labelHCodesAdded.has(hMatch[1].toUpperCase())) {
+                            labelHCodesAdded.add(hMatch[1].toUpperCase());
+                            warnings.push(h);
+                        }
+                    }
+                } else if (combinedHPhrases.length > 0) {
                     for (const h of combinedHPhrases) {
                         warnings.push(h);
                     }
@@ -607,63 +706,114 @@ class GpsrSafetyService {
                 }
             }
 
-            // 3. P101 – W razie konieczności zasięgnięcia porady lekarza należy pokazać pojemnik lub etykietę
-            warnings.push("P101 – W razie konieczności zasięgnięcia porady lekarza należy pokazać pojemnik lub etykietę.");
-
-            // 4. P102 – Chronić przed dziećmi (Obowiązkowy dla mieszanin konsumenckich)
-            warnings.push("P102 – Chronić przed dziećmi.");
-
-            // 4a. Ostrzeżenie prewencyjne "Nie połykać." w grupie prewencyjnej (przed procedurami ratunkowymi P3xx)
-            if ((isClassifiedChemical || /nie\s+połykać|non\s+ingerire|do\s+not\s+swallow/i.test(rawPimWarnings)) && !isLaundryCapsules) {
-                warnings.push("Nie połykać.");
-            }
-
-            // 4b. P103 – Uważnie przeczytać wszystkie instrukcje i zastosować się do nich (jeśli występuje na etykiecie lub dla łagodnych sprayów z P103)
-            if (/(?:\bP103\b|uważnie\s+przeczytać\s+wszystkie\s+instrukcje|leggere\s+attentamente\s+e\s+seguire|read\s+carefully\s+and\s+follow)/i.test(`${rawPimWarnings} ${splitPPhrases.join(' ')}`) || isMildUnclassifiedChemical) {
-                warnings.push("P103 – Uważnie przeczytać wszystkie instrukcje i zastosować się do nich.");
-            }
-
-            // 5. P264 – Dokładnie umyć ręce po użyciu
-            if (isClassifiedChemical) {
-                warnings.push("P264 – Dokładnie umyć ręce po użyciu.");
-            }
-
-            // 5b. P280 – Stosować rękawice ochronne (dla H314/H318 z ochroną oczu, dla pozostałych same rękawice ochronne)
-            if (requiresProtectiveGloves) {
-                if (hasSevereCorrosionH314OrH318) {
-                    warnings.push("P280 – Stosować rękawice ochronne i ochronę oczu.");
-                } else {
-                    warnings.push("P280 – Stosować rękawice ochronne.");
-                }
-            }
-
             const hasCorrosiveH314 = Boolean(
                 combinedHPhrases.some(h => /\bH314\b/i.test(h)) ||
+                labelHasCorrosionH314 ||
                 /\b(?:H314|P301\+P330\+P331|P303\+P361\+P353|P331)\b|\bNIE\s+wywoływać\s+wymiotów/i.test(`${rawPimWarnings} ${splitPPhrases.join(' ')}`)
             );
 
-            // 6. Procedura po połknięciu: dla żrących H314 kanoniczne P301+P330+P331 (bez wywoływania wymiotów), dla pozostałych P301+P312
-            if (hasCorrosiveH314 && !isLaundryCapsules) {
-                warnings.push("P301+P330+P331 – W PRZYPADKU POŁKNIĘCIA: wypłukać usta. NIE wywoływać wymiotów.");
-            } else if (isClassifiedChemical || isLaundryCapsules || /\bP301\b|połknięci/i.test(rawPimWarnings)) {
-                warnings.push("P301+P312 – W PRZYPADKU POŁKNIĘCIA: W przypadku złego samopoczucia skontaktować się z OŚRODKIEM ZATRUĆ lub lekarzem.");
-            }
+            if (hasCompleteLabelClp) {
+                // TRYB 1:1 Z ETYKIETĄ PRODUCENTA — stosujemy WYŁĄCZNIE zwroty P odczytane z etykiety (bez dopowiadania)
+                if (/\bP101\b|pokazać\s+pojemnik\s+lub\s+etykietę/i.test(rawPimWarnings)) {
+                    warnings.push("P101 – W razie konieczności zasięgnięcia porady lekarza należy pokazać pojemnik lub etykietę.");
+                }
+                if (/\bP102\b|chronić\s+przed\s+dziećmi/i.test(rawPimWarnings)) {
+                    warnings.push("P102 – Chronić przed dziećmi.");
+                }
+                if (/nie\s+połykać|non\s+ingerire|do\s+not\s+swallow/i.test(rawPimWarnings) && !isLaundryCapsules) {
+                    warnings.push("Nie połykać.");
+                }
+                if (/\bP103\b|uważnie\s+przeczytać\s+wszystkie\s+instrukcje|leggere\s+attentamente\s+e\s+seguire|read\s+carefully\s+and\s+follow/i.test(`${rawPimWarnings} ${splitPPhrases.join(' ')}`)) {
+                    warnings.push("P103 – Uważnie przeczytać wszystkie instrukcje i zastosować się do nich.");
+                }
+                if (/\bP264\b|dokładnie\s+umyć\s+ręce/i.test(rawPimWarnings)) {
+                    warnings.push("P264 – Dokładnie umyć ręce po użyciu.");
+                }
+                if (exactLabelP280) {
+                    warnings.push(exactLabelP280);
+                }
+                if (hasCorrosiveH314 && !isLaundryCapsules && /\bP301\b|połknięci|wywoływać\s+wymiotów/i.test(rawPimWarnings)) {
+                    warnings.push("P301+P330+P331 – W PRZYPADKU POŁKNIĘCIA: wypłukać usta. NIE wywoływać wymiotów.");
+                } else if (/\bP301\b|połknięci/i.test(rawPimWarnings)) {
+                    warnings.push("P301+P312 – W PRZYPADKU POŁKNIĘCIA: W przypadku złego samopoczucia skontaktować się z OŚRODKIEM ZATRUĆ lub lekarzem.");
+                }
+                if ((hasCorrosiveH314 || /\bP303\b/i.test(`${rawPimWarnings} ${splitPPhrases.join(' ')}`)) && /\bP30[23]\b|(?:styczności|kontaktu)\s+ze\s+skórą/i.test(rawPimWarnings)) {
+                    warnings.push("P303+P361+P353 – W PRZYPADKU STYCZNOŚCI ZE SKÓRĄ (lub z włosami): Natychmiast zdjąć całą zanieczyszczoną odzież. Spłukać skórę pod strumieniem wody lub prysznicem.");
+                } else if (/\bP302\b|(?:styczności|kontaktu)\s+ze\s+skórą/i.test(rawPimWarnings)) {
+                    warnings.push("P302+P352 – W PRZYPADKU STYCZNOŚCI ZE SKÓRĄ: Umyć dużą ilością wody.");
+                }
+                if (/\bP305\b|dostania\s+się\s+do\s+oczu/i.test(rawPimWarnings)) {
+                    warnings.push("P305+P351+P338 – W PRZYPADKU DOSTANIA SIĘ DO OCZU: Ostrożnie płukać wodą przez kilka minut. Wyjąć soczewki kontaktowe, jeżeli są i można je łatwo usunąć. Nadal płukać.");
+                }
+                if (/\bP310\b|natychmiast\s+skontaktować\s+się\s+z\s+ośrodkiem\s+zatruć/i.test(rawPimWarnings)) {
+                    const p310WithDoctor = /ośrodkiem\s+zatruć\s*(?:\/|\blub\b)\s*lekarzem/i.test(rawPimWarnings);
+                    warnings.push(p310WithDoctor
+                        ? "P310 – Natychmiast skontaktować się z OŚRODKIEM ZATRUĆ lub lekarzem."
+                        : "P310 – Natychmiast skontaktować się z OŚRODKIEM ZATRUĆ.");
+                }
+                if (/\bP337\b|utrzymywania\s+się\s+działania\s+drażniącego/i.test(rawPimWarnings)) {
+                    warnings.push("P337+P313 – W przypadku utrzymywania się działania drażniącego na oczy: Zasięgnąć porady/zgłosić się pod opiekę lekarza.");
+                }
+                if (/\bP501\b|zawartość\s*\/\s*pojemnik\s+usuwać/i.test(rawPimWarnings)) {
+                    warnings.push("P501 – Zawartość/pojemnik usuwać zgodnie z obowiązującymi przepisami.");
+                }
+            } else {
+                // TRYB FALLBACK (gdy brak kompletnego bloku CLP z etykiety)
+                // 3. P101 – W razie konieczności zasięgnięcia porady lekarza należy pokazać pojemnik lub etykietę
+                warnings.push("P101 – W razie konieczności zasięgnięcia porady lekarza należy pokazać pojemnik lub etykietę.");
 
-            // 7b. Procedura kontaktu ze skórą: dla żrących H314 / etykiet z P303 kanoniczne P303+P361+P353, dla pozostałych P302+P352
-            if (hasCorrosiveH314 || /\bP303\b/i.test(`${rawPimWarnings} ${splitPPhrases.join(' ')}`)) {
-                warnings.push("P303+P361+P353 – W PRZYPADKU STYCZNOŚCI ZE SKÓRĄ (lub z włosami): Natychmiast zdjąć całą zanieczyszczoną odzież. Spłukać skórę pod strumieniem wody lub prysznicem.");
-            } else if (hasHypochlorite || requiresProtectiveGloves) {
-                warnings.push("P302+P352 – W PRZYPADKU STYCZNOŚCI ZE SKÓRĄ: Umyć dużą ilością wody.");
-            }
+                // 4. P102 – Chronić przed dziećmi (Obowiązkowy dla mieszanin konsumenckich)
+                warnings.push("P102 – Chronić przed dziećmi.");
 
-            // 8. P305+P351+P338 – Faza 1: Płukanie oczu wodą
-            if (isClassifiedChemical || /\bP305\b|dostania\s+się\s+do\s+oczu/i.test(rawPimWarnings)) {
-                warnings.push("P305+P351+P338 – W PRZYPADKU DOSTANIA SIĘ DO OCZU: Ostrożnie płukać wodą przez kilka minut. Wyjąć soczewki kontaktowe, jeżeli są i można je łatwo usunąć. Nadal płukać.");
-            }
+                // 4a. Ostrzeżenie prewencyjne "Nie połykać." w grupie prewencyjnej (przed procedurami ratunkowymi P3xx)
+                if ((isClassifiedChemical || /nie\s+połykać|non\s+ingerire|do\s+not\s+swallow/i.test(rawPimWarnings)) && !isLaundryCapsules) {
+                    warnings.push("Nie połykać.");
+                }
 
-            // 9. P337+P313 – Faza 2: Pomoc lekarska w razie utrzymywania się podrażnienia oczu (dla H314 tylko jeśli nie koliduje z etykietą lub z P305)
-            if (isClassifiedChemical || /\bP337\b/i.test(rawPimWarnings)) {
-                warnings.push("P337+P313 – W przypadku utrzymywania się działania drażniącego na oczy: Zasięgnąć porady/zgłosić się pod opiekę lekarza.");
+                // 4b. P103 – Uważnie przeczytać wszystkie instrukcje i zastosować się do nich (jeśli występuje na etykiecie lub dla łagodnych sprayów z P103)
+                if (/(?:\bP103\b|uważnie\s+przeczytać\s+wszystkie\s+instrukcje|leggere\s+attentamente\s+e\s+seguire|read\s+carefully\s+and\s+follow)/i.test(`${rawPimWarnings} ${splitPPhrases.join(' ')}`) || isMildUnclassifiedChemical) {
+                    warnings.push("P103 – Uważnie przeczytać wszystkie instrukcje i zastosować się do nich.");
+                }
+
+                // 5. P264 – Dokładnie umyć ręce po użyciu
+                if (isClassifiedChemical) {
+                    warnings.push("P264 – Dokładnie umyć ręce po użyciu.");
+                }
+
+                // 5b. P280 – Stosować rękawice ochronne (lub pełne brzmienie z etykiety jeśli podano)
+                if (requiresProtectiveGloves) {
+                    if (exactLabelP280) {
+                        warnings.push(exactLabelP280);
+                    } else if (hasSevereCorrosionH314OrH318) {
+                        warnings.push("P280 – Stosować rękawice ochronne i ochronę oczu.");
+                    } else {
+                        warnings.push("P280 – Stosować rękawice ochronne.");
+                    }
+                }
+
+                // 6. Procedura po połknięciu: dla żrących H314 kanoniczne P301+P330+P331 (bez wywoływania wymiotów), dla pozostałych P301+P312
+                if (hasCorrosiveH314 && !isLaundryCapsules) {
+                    warnings.push("P301+P330+P331 – W PRZYPADKU POŁKNIĘCIA: wypłukać usta. NIE wywoływać wymiotów.");
+                } else if (isClassifiedChemical || isLaundryCapsules || /\bP301\b|połknięci/i.test(rawPimWarnings)) {
+                    warnings.push("P301+P312 – W PRZYPADKU POŁKNIĘCIA: W przypadku złego samopoczucia skontaktować się z OŚRODKIEM ZATRUĆ lub lekarzem.");
+                }
+
+                // 7b. Procedura kontaktu ze skórą: dla żrących H314 / etykiet z P303 kanoniczne P303+P361+P353, dla pozostałych P302+P352
+                if (hasCorrosiveH314 || /\bP303\b/i.test(`${rawPimWarnings} ${splitPPhrases.join(' ')}`)) {
+                    warnings.push("P303+P361+P353 – W PRZYPADKU STYCZNOŚCI ZE SKÓRĄ (lub z włosami): Natychmiast zdjąć całą zanieczyszczoną odzież. Spłukać skórę pod strumieniem wody lub prysznicem.");
+                } else if (hasHypochlorite || requiresProtectiveGloves) {
+                    warnings.push("P302+P352 – W PRZYPADKU STYCZNOŚCI ZE SKÓRĄ: Umyć dużą ilością wody.");
+                }
+
+                // 8. P305+P351+P338 – Faza 1: Płukanie oczu wodą
+                if (isClassifiedChemical || /\bP305\b|dostania\s+się\s+do\s+oczu/i.test(rawPimWarnings)) {
+                    warnings.push("P305+P351+P338 – W PRZYPADKU DOSTANIA SIĘ DO OCZU: Ostrożnie płukać wodą przez kilka minut. Wyjąć soczewki kontaktowe, jeżeli są i można je łatwo usunąć. Nadal płukać.");
+                }
+
+                // 9. P337+P313 – Faza 2: Pomoc lekarska w razie utrzymywania się podrażnienia oczu (dla H314 tylko jeśli nie koliduje z etykietą lub z P305)
+                if (isClassifiedChemical || /\bP337\b/i.test(rawPimWarnings)) {
+                    warnings.push("P337+P313 – W przypadku utrzymywania się działania drażniącego na oczy: Zasięgnąć porady/zgłosić się pod opiekę lekarza.");
+                }
             }
 
             // 9b. EUH206 – Obowiązkowe ostrzeżenie dla mieszanin zawierających aktywny chlor / podchloryn sodu (Załącznik II CLP pkt 2.6)
@@ -689,13 +839,13 @@ class GpsrSafetyService {
                 const p = this.normalizeClpPhraseText(String(rawP || ''));
                 if (!p || this.isOrphanClpOrRawIngredientFragment(p)) continue;
                 const codeOnly = p.split(/[\s–-]/)[0].toUpperCase();
-                if (/^(P101|P102|P103|P264|P301|P301\+P312|P301\+P330\+P331|P312|P330|P331|P302|P302\+P352|P352|P303|P303\+P361\+P353|P361|P353|P305|P305\+P351\+P338|P351|P338|P337|P337\+P313|P313|P280|H314|H315|H318|H319|EUH206|EUH208)$/.test(codeOnly)) {
+                if (/^(P101|P102|P103|P264|P301|P301\+P312|P301\+P330\+P331|P310|P312|P330|P331|P302|P302\+P352|P352|P303|P303\+P361\+P353|P361|P353|P305|P305\+P351\+P338|P351|P338|P337|P337\+P313|P313|P280|P501|H314|H315|H317|H318|H319|H411|H412|EUH206|EUH208)$/.test(codeOnly)) {
                     if (codeOnly === 'P103' && !warnings.some(w => /\bP103\b/i.test(w))) {
                         warnings.push("P103 – Uważnie przeczytać wszystkie instrukcje i zastosować się do nich.");
                     }
                     continue;
                 }
-                if (/(?:pokazać pojemnik lub etykietę|chronić przed dziećmi|uważnie przeczytać wszystkie instrukcje|dokładnie umyć ręce|nie połykać|dostania się do oczu|styczności ze skórą|kontaktu ze skórą|działa drażniąco na oczy|reakcji alergicznej|izotiazol|isothiazol|niebezpieczne gazy|wywoływać wymiotów)/i.test(p)) {
+                if (/(?:pokazać pojemnik lub etykietę|chronić przed dziećmi|uważnie przeczytać wszystkie instrukcje|dokładnie umyć ręce|nie połykać|dostania się do oczu|styczności ze skórą|kontaktu ze skórą|działa drażniąco na oczy|reakcji alergicznej|reakcję alergiczną|izotiazol|isothiazol|niebezpieczne gazy|wywoływać wymiotów|poważne uszkodzenie oczu|poważne oparzenia skóry|organizmy wodne|zawartość\/pojemnik usuwać|ośrodkiem zatruć)/i.test(p)) {
                     continue;
                 }
                 if (!warnings.some(w => w.includes(codeOnly))) {
@@ -731,10 +881,10 @@ class GpsrSafetyService {
                     }
                     const normalizedClause = clause.endsWith('.') ? clause : `${clause}.`;
                     // Pomijamy zdania już pokryte przez standardowe kody P/H/EUH
-                    if (/^(?:Hasło\s+ostrzegawcze|UWAGA\.?|NIEBEZPIECZEŃSTWO\.?|PERICOLO\.?|DANGER\.?|P101|P102|P103|P264|P280|P301|P302|P303|P305|P337|H314|H315|H318|H319|EUH206|EUH208)/i.test(normalizedClause)) {
+                    if (/^(?:Hasło\s+ostrzegawcze|UWAGA\.?|NIEBEZPIECZEŃSTWO\.?|PERICOLO\.?|DANGER\.?|P101|P102|P103|P264|P280|P301|P302|P303|P305|P310|P337|P501|H314|H315|H317|H318|H319|H411|H412|EUH206|EUH208)/i.test(normalizedClause)) {
                         continue;
                     }
-                    if (/(?:chronić przed dziećmi|uważnie przeczytać wszystkie instrukcje|zastosować się do nich|dokładnie umyć ręce|nie połykać|dostania się do oczu|styczności ze skórą|kontaktu ze skórą|działa drażniąco na oczy|działa drażniąco na skórę|stosować rękawice ochronne|pokazać pojemnik lub etykietę|reakcji alergicznej|reazione allergica|allergic reaction|izotiazol|isothiazol|niebezpieczne gazy|wywoływać wymiotów)/i.test(normalizedClause)) {
+                    if (/(?:chronić przed dziećmi|uważnie przeczytać wszystkie instrukcje|zastosować się do nich|dokładnie umyć ręce|nie połykać|dostania się do oczu|wyjąć soczewki kontaktowe|nadal płukać|styczności ze skórą|kontaktu ze skórą|działa drażniąco na oczy|działa drażniąco na skórę|powoduje poważne uszkodzenie oczu|powoduje poważne oparzenia skóry|reakcję alergiczną skóry|działa toksycznie na organizmy wodne|działa szkodliwie na organizmy wodne|stosować rękawice ochronne|stosować ochronę oczu|pokazać pojemnik lub etykietę|reakcji alergicznej|reazione allergica|allergic reaction|izotiazol|isothiazol|niebezpieczne gazy|wywoływać wymiotów|zawartość\/pojemnik usuwać|natychmiast skontaktować się z ośrodkiem zatruć)/i.test(normalizedClause)) {
                         continue;
                     }
                     const clauseCodeMatch = normalizedClause.match(/^(P\d{3}(?:\+P\d{3})*|H\d{3}(?:\+H\d{3})*|EUH\d{3})\b/i);
