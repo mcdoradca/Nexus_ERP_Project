@@ -2,8 +2,7 @@ const chatService = require('./chat.service');
 const { createClient } = require('@supabase/supabase-js');
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY);
 const axios = require('axios');
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 
 async function getMessages(req, res) {
     try {

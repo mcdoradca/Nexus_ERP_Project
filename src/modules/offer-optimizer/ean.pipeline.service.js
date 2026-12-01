@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const SupervisorService = require('./supervisor.service');
 
 // Usunięto lokalny Mutex (activePipelines), ponieważ logiką kolejki zajmuje się teraz Supervisor w Prisma.

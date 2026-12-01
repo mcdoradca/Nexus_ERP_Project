@@ -7,6 +7,11 @@ const { resolveWorkspaceContext } = require('./middlewares/workspace.middleware'
 const workspaceService = require('./services/workspace.service');
 const { normalizeNumericFeaturesForAllegroSchema } = require('./modules/offer-optimizer-v2/services/allegro-param-automapper.service');
 const { mergeFeaturesWithLabelPrecedence } = require('./modules/offer-optimizer-v2/services/label-truth.helpers');
+const {
+    LIGHT_PRODUCT_MUTATION_SELECT,
+    preserveExistingLabelImagesInFeatures,
+    hydrateCatalogThumbnailsForProducts
+} = require('./utils/productPayloadGuard');
 
 async function normalizeFeaturesAgainstCategoryId(features, categoryId, productName = '') {
     if (!features || typeof features !== 'object' || Array.isArray(features) || !categoryId) {
@@ -61,10 +66,9 @@ const jwt = require('jsonwebtoken');
 const multer = require('multer');
 const { Server } = require('socket.io');
 const { createClient } = require('@supabase/supabase-js');
-const { PrismaClient } = require('@prisma/client');
+const prisma = require('./core/prisma');
 const cron = require('node-cron');
 
-const prisma = new PrismaClient();
 const app = express();
 app.set('etag', false);
 const server = http.createServer(app);
@@ -481,8 +485,8 @@ app.get('/api/products', authenticateToken, resolveWorkspaceContext, async (req,
             where: { workspaceId: req.workspaceId },
             select: { 
                id: true, workspaceId: true, ean: true, sku: true, name: true, stock: true, 
-               salePrice: true, status: true, isSynced: true, createdAt: true,
-               imageUrl: true, riskScore: true, targetMargin: true,
+               salePrice: true, status: true, isSynced: true, createdAt: true, updatedAt: true,
+               riskScore: true, targetMargin: true,
                brand: true,
                allegroCategoryId: true,
                allegroCategory: {
@@ -493,8 +497,9 @@ app.get('/api/products', authenticateToken, resolveWorkspaceContext, async (req,
             orderBy: { name: 'asc' } 
         });
         
+        const productsWithThumbs = await hydrateCatalogThumbnailsForProducts(prisma, products);
         const mdmService = require('./modules/mdm/mdm.service');
-        const enrichedProducts = await Promise.all(products.map(async p => {
+        const enrichedProducts = await Promise.all(productsWithThumbs.map(async p => {
             const dqs = await mdmService.calculateProductDQS(p);
             return { ...p, dqs };
         }));
@@ -1216,13 +1221,15 @@ app.patch('/api/products/:id', authenticateToken, resolveWorkspaceContext, async
     try {
         const ownedProduct = await prisma.product.findFirst({
             where: { id: req.params.id, workspaceId: req.workspaceId },
-            select: { id: true, workspaceId: true, allegroCategoryId: true, name: true }
+            select: { id: true, workspaceId: true, allegroCategoryId: true, name: true, features: true }
         });
         if (!ownedProduct) {
             return res.status(404).json({ error: 'Produkt nie znaleziony w wybranym kliencie.' });
         }
 
         const payload = { ...(req.body || {}) };
+        const skipMediaFields = Boolean(payload._skipMediaFields);
+        delete payload._skipMediaFields;
         
         // Nie aktualizujemy ID ani przynależności do klienta
         delete payload.id;
@@ -1294,17 +1301,29 @@ app.patch('/api/products/:id', authenticateToken, resolveWorkspaceContext, async
         const effectiveCatIdForNorm = dataToUpdate.allegroCategoryId !== undefined
             ? dataToUpdate.allegroCategoryId
             : ownedProduct.allegroCategoryId;
-        if (dataToUpdate.features && effectiveCatIdForNorm) {
-            dataToUpdate.features = await normalizeFeaturesAgainstCategoryId(
-                dataToUpdate.features,
-                effectiveCatIdForNorm,
-                dataToUpdate.name || ownedProduct.name || ''
+        if (skipMediaFields) {
+            delete dataToUpdate.images;
+            delete dataToUpdate.imageUrl;
+            delete dataToUpdate.descriptionHtml;
+        }
+        if (dataToUpdate.features && typeof dataToUpdate.features === 'object' && !Array.isArray(dataToUpdate.features)) {
+            if (effectiveCatIdForNorm) {
+                dataToUpdate.features = await normalizeFeaturesAgainstCategoryId(
+                    dataToUpdate.features,
+                    effectiveCatIdForNorm,
+                    dataToUpdate.name || ownedProduct.name || ''
+                );
+            }
+            dataToUpdate.features = preserveExistingLabelImagesInFeatures(
+                ownedProduct.features,
+                dataToUpdate.features
             );
         }
 
         const updatedProduct = await prisma.product.update({
             where: { id: req.params.id },
-            data: dataToUpdate
+            data: dataToUpdate,
+            select: LIGHT_PRODUCT_MUTATION_SELECT
         });
         
         EventBus.publish('PRODUCT_DATA_UPDATED', { product: updatedProduct, source: 'PIM_UI_UPDATE' });

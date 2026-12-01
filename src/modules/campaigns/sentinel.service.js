@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const aiService = require('../../core/ai.service');
 
 async function runSentinelOptimization() {

@@ -11,8 +11,7 @@ let _fallbackPrisma = null;
 function getPrismaClient(injectedPrisma) {
     if (injectedPrisma) return injectedPrisma;
     if (!_fallbackPrisma) {
-        const { PrismaClient } = require('@prisma/client');
-        _fallbackPrisma = new PrismaClient();
+        _fallbackPrisma = require('../core/prisma');
     }
     return _fallbackPrisma;
 }

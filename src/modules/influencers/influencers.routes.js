@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const vectorMappingService = require('./vectorMappingService');
 const socialIntegrationService = require('./socialIntegrationService');
 const { authenticateToken } = require('../../middlewares/auth.middleware');

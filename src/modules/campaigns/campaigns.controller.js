@@ -1,4 +1,5 @@
 const campaignsService = require('./campaigns.service');
+const prisma = require('../../core/prisma');
 const { createClient } = require('@supabase/supabase-js');
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SECRET_KEY);
 
@@ -98,8 +99,6 @@ async function generateAutoSmi(req, res) {
             try {
                 console.log(`[Deep Research] Rozpoczynam mapowanie po EAN: ${ean}`);
                 const BaseLinkerService = require('../offer-optimizer/baselinker.service');
-                const { PrismaClient } = require('@prisma/client');
-                const prisma = new PrismaClient();
                 
                 let productData = await prisma.product.findFirst({ where: { ean }, include: { brand: true } });
                 
@@ -216,8 +215,6 @@ async function uploadSmiMedia(req, res) {
         
         const mediaType = file.mimetype.startsWith('video/') ? 'VIDEO' : 'IMAGE';
         
-        const { PrismaClient } = require('@prisma/client');
-        const prisma = new PrismaClient();
         const post = await prisma.smiPost.findUnique({ where: { id: req.params.smiId } });
         
         const newMediaUrls = [...(post.mediaUrls || []), publicUrl];

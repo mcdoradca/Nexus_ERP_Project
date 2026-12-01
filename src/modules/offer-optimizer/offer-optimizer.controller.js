@@ -6,8 +6,7 @@ const BaseLinkerService = require('./baselinker.service');
 const EanPipelineService = require('./ean.pipeline.service');
 const knowledgeRagService = require('./knowledge.rag.service');
 const socketService = require('../../core/socket');
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const EventBus = require('../../core/EventBus');
 const baselinkerExportAgent = require('../offer-optimizer-v2/baselinker.export.agent');
 const baselinkerExtract = require('../offer-optimizer-v2/baselinker.extract');
@@ -33,6 +32,12 @@ const {
     buildAllegroContentPatchBody
 } = require('../../utils/allegro_mapper');
 const { trimOrNull, resolveProductByIdOrEan, buildNumericProductUpdateFields } = require('../../utils/productLookup');
+const {
+    LIGHT_PRODUCT_MUTATION_SELECT,
+    preserveExistingLabelImagesInFeatures,
+    deduplicateOfferDraftForStorage,
+    deduplicatePimGalleryAgainstDraft
+} = require('../../utils/productPayloadGuard');
 const workspaceService = require('../../services/workspace.service');
 const {
     resolveWorkspaceContentProfile,
@@ -374,7 +379,14 @@ const saveDraft = async (req, res) => {
         const existingProduct = await resolveProductByIdOrEan(prisma, {
             productId: productId || draftData.id,
             ean,
-            workspaceId: req.workspaceId || null
+            workspaceId: req.workspaceId || null,
+            select: {
+                id: true,
+                workspaceId: true,
+                ean: true,
+                offerDraft: true,
+                features: true
+            }
         });
         if (!existingProduct) {
             return res.status(404).json({
@@ -420,13 +432,12 @@ const saveDraft = async (req, res) => {
             : (Array.isArray(existingDraft.images) ? existingDraft.images : []);
         const effectiveTickets = hasIncomingValidPhotos ? incomingTickets : (existingTickets.length > 0 ? existingTickets : incomingTickets);
 
-        const mergedDraftData = {
+        const mergedDraftData = deduplicateOfferDraftForStorage({
             ...existingDraft,
             ...draftData,
             htmlContent: effectiveHtmlContent,
-            images: effectiveTickets,
             visionTickets: effectiveTickets
-        };
+        });
 
         const updatePayload = {
             offerDraft: mergedDraftData,
@@ -460,8 +471,14 @@ const saveDraft = async (req, res) => {
                 .map(img => typeof img === 'string' ? img : (img.replacedUrl || img.url || img.originalUrl))
                 .filter(isValidOfferImageUrl);
             if (imageUrls.length > 0) {
-                updatePayload.images = imageUrls;
-                updatePayload.imageUrl = imageUrls[0];
+                const { imageUrl: primaryImg, images: dedupedImages } = deduplicatePimGalleryAgainstDraft(
+                    imageUrls,
+                    true
+                );
+                updatePayload.images = dedupedImages;
+                if (primaryImg) {
+                    updatePayload.imageUrl = primaryImg;
+                }
             }
         }
 
@@ -516,12 +533,16 @@ const saveDraft = async (req, res) => {
         }
 
         if (draftData.features !== undefined && typeof draftData.features === 'object' && !Array.isArray(draftData.features)) {
-            updatePayload.features = draftData.features;
+            updatePayload.features = preserveExistingLabelImagesInFeatures(
+                existingProduct.features,
+                draftData.features
+            );
         }
 
         const product = await prisma.product.update({
             where: { id: existingProduct.id },
-            data: updatePayload
+            data: updatePayload,
+            select: LIGHT_PRODUCT_MUTATION_SELECT
         });
         
         EventBus.publish('PRODUCT_DATA_UPDATED', { product, source: 'OFFER_OPTIMIZER_SAVE' });
@@ -801,7 +822,9 @@ const exportToBaselinker = async (req, res) => {
         }
         if (!inventoryId) inventoryId = "307";
         
-        if (!product.offerDraft.images || !Array.isArray(product.offerDraft.images) || product.offerDraft.images.length === 0) {
+        const hasDraftTicketsOrImages = (Array.isArray(product.offerDraft.visionTickets) && product.offerDraft.visionTickets.length > 0)
+            || (Array.isArray(product.offerDraft.images) && product.offerDraft.images.length > 0);
+        if (!hasDraftTicketsOrImages) {
             const exportImages = [];
             if (product.imageUrl) exportImages.push(product.imageUrl);
             if (product.images && Array.isArray(product.images)) {

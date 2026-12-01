@@ -1,6 +1,5 @@
 const { callAgentWithTelemetry } = require('./ai.wrapper.js');
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 
 const PROMPT_MASTER_AGENT_ID = "11";
 const MANDATORY_PREFIX = ""; // Zostawione awaryjnie

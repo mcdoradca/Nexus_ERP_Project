@@ -1,7 +1,6 @@
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const AiMetricsService = require('../../core/ai.metrics.service');
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const chatService = require('./chat.service');
 const axios = require('axios');
 const fs = require('fs');

@@ -1,7 +1,6 @@
 const nodemailer = require('nodemailer');
 const cryptoService = require('../../core/crypto.service');
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 
 class MeetingsEmailService {
     async createDynamicTransporter(userId) {

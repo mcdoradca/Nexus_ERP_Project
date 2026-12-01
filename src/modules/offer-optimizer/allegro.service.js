@@ -4,8 +4,7 @@ const sharp = require('sharp');
 const dotenv = require('dotenv');
 dotenv.config();
 
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const {
     encryptSecret,
     decryptSecret,

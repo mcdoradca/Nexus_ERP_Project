@@ -1094,8 +1094,8 @@ export const UnifiedProductPipelineView = ({
     }, [socket, effectiveEan, generatingSlots, workspaceDefaultSekcja7]);
 
     // Handle Create Product
-    const handleCreateProduct = async (e) => {
-        if(e) e.preventDefault();
+    const handleCreateProduct = async (e = null, options = {}) => {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault();
         try {
             const cleanName = String(newProductForm.name || '').trim();
             const cleanSku = String(newProductForm.sku || '').trim();
@@ -1141,14 +1141,25 @@ export const UnifiedProductPipelineView = ({
                 }).features
                 : newProductForm.features;
 
+            const isExistingProduct = Boolean(editingProduct);
+            const featuresForPayload = isExistingProduct
+                ? stripHeavyImagesFromFeatures(normalizedFeaturesPayload || {})
+                : normalizedFeaturesPayload;
+
             const productPayload = {
                 ...newProductForm,
-                features: normalizedFeaturesPayload,
+                features: featuresForPayload,
                 name: cleanName,
                 sku: cleanSku,
                 ean: cleanEan || newProductForm.ean,
                 brandId: resolvedBrandId
             };
+            if (isExistingProduct && options?.lightweightBeforePipeline === true) {
+                productPayload._skipMediaFields = true;
+                delete productPayload.images;
+                delete productPayload.imageUrl;
+                delete productPayload.descriptionHtml;
+            }
 
             let savedProduct;
             if (editingProduct) {
@@ -1171,7 +1182,7 @@ export const UnifiedProductPipelineView = ({
                     brandId: savedProduct.brandId || resolvedBrandId
                 }));
             }
-            if (fetchAppGlobalData) fetchAppGlobalData();
+            if (fetchAppGlobalData && !options?.skipGlobalRefresh) fetchAppGlobalData();
             
             // Czyszczenie wersji roboczej po udanym zapisie
             localStorage.removeItem(`nexus_pipeline_draft_${editingProduct || 'new'}`);
@@ -1362,8 +1373,11 @@ export const UnifiedProductPipelineView = ({
                 newProductForm.imageUrl = primaryImgCandidate;
             }
 
-            // Najpierw zapisujemy formularz PIM
-            const savedProd = await handleCreateProduct();
+            // Najpierw zapisujemy formularz PIM (lekko, bez przepisywania nietkniętych mediów ani równoległego odświeżania całej listy)
+            const savedProd = await handleCreateProduct(null, {
+                lightweightBeforePipeline: Boolean(editingProduct),
+                skipGlobalRefresh: true
+            });
             if (!savedProd || !savedProd.ean) {
                 alert("Produkt musi posiadać kod EAN, aby uruchomić EAN Pipeline.");
                 return;
@@ -1438,7 +1452,6 @@ export const UnifiedProductPipelineView = ({
                 id: targetProductId,
                 title: liveTitle,
                 htmlContent: editorHtml,
-                images: visionTickets,
                 visionTickets: visionTickets,
                 sku: newProductForm.sku,
                 brandId: newProductForm.brandId,
@@ -1455,7 +1468,7 @@ export const UnifiedProductPipelineView = ({
                 stockErpUnits: newProductForm.stockErpUnits,
                 stockWmsUnits: newProductForm.stockWmsUnits,
                 allegroCategoryId: newProductForm.allegroCategoryId,
-                features: newProductForm.features,
+                features: stripHeavyImagesFromFeatures(newProductForm.features || {}),
                 basePrice: newProductForm.basePrice,
                 salePrice: newProductForm.salePrice,
                 inboundTransportCost: newProductForm.inboundTransportCost,

@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../core/prisma');
 
 // Koszty dla poszczególnych modeli wg. cennika (za 1M tokenów w USD)
 const PRICING_PER_1M = {

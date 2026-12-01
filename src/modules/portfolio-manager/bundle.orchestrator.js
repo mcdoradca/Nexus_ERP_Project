@@ -3,8 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 
 // Używamy AiService dla dostępu do Gemini 3.1 Pro Preview
 const AiService = require('../offer-optimizer/ai.service');

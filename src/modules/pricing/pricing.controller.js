@@ -1,4 +1,5 @@
 const pricingService = require('./pricing.service');
+const prisma = require('../../core/prisma');
 
 async function recalculateProductPrice(req, res) {
     try {
@@ -14,8 +15,6 @@ async function recalculateProductPrice(req, res) {
 async function recommendPrice(req, res) {
     try {
         const { id } = req.params;
-        const { PrismaClient } = require('@prisma/client');
-        const prisma = new PrismaClient();
         const product = await prisma.product.findUnique({ where: { id } });
         
         if (!product) return res.status(404).json({ error: 'Brak produktu' });

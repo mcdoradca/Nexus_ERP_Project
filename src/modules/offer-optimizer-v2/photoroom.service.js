@@ -6,8 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const sharp = require('sharp');
 const opentype = require('opentype.js');
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const PromptMasterService = require('./prompt-master.service');
 const { resolveWorkspaceVisualProfile } = require('../../services/workspaceContentProfile.service');
 

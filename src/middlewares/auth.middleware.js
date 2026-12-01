@@ -51,7 +51,14 @@ function createAuthenticateToken({
 
         try {
             const decoded = jwt.verify(token, getSecret());
-            const user = await prismaClient.user.findUnique({ where: { id: decoded.id } });
+            let user;
+            try {
+                user = await prismaClient.user.findUnique({ where: { id: decoded.id } });
+            } catch (dbLookupErr) {
+                // Jednorazowy mikro-retry przy chwilowym wysyceniu puli połączeń DB
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                user = await prismaClient.user.findUnique({ where: { id: decoded.id } });
+            }
 
             if (!user) {
                 return sendSessionAuthError(res, 'AUTH_USER_NOT_FOUND', 'Użytkownik nie znaleziony');

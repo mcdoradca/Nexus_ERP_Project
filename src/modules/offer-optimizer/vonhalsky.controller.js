@@ -1,6 +1,5 @@
 const crypto = require('crypto');
-const { PrismaClient } = require('@prisma/client');
-const defaultPrisma = new PrismaClient();
+const defaultPrisma = require('../../core/prisma');
 const defaultEventBus = require('../../core/EventBus');
 const { exportLogger: defaultExportLogger } = require('../../utils/logger');
 const { resolveProductByIdOrEan, trimOrNull } = require('../../utils/productLookup');

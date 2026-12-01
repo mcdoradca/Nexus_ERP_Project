@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const EventBus = require('../../core/EventBus'); // Użycie EventBusa dla komunikacji z Kanbanem
 const emailService = require('./meetings.email.service'); // Serwis mailowy
 const googleMeetService = require('./google.meet.service');

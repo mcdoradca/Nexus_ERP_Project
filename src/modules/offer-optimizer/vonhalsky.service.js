@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const axios = require('axios');
 const FormData = require('form-data');
 const sharp = require('sharp');
-const { PrismaClient } = require('@prisma/client');
+const prisma = require('../../core/prisma');
 const {
     encryptSecret,
     decryptSecret,
@@ -11,8 +11,6 @@ const {
     buildIntegrationAad
 } = require('../../utils/secretVault');
 const { trimOrNull, parseLocaleInt } = require('../../utils/productLookup');
-
-const prisma = new PrismaClient();
 
 const VONHALSKY_VAULT_KEY = 'VONHALSKY_CONFIG_VAULT';
 const VONHALSKY_USER_AGENT = 'NexusERP-VonHalsky/1.0 (+https://n-e-s.pl)';

@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const axios = require('axios');
 const { resolveBaseLinkerToken } = require('../../utils/secretVault');
 const { ensureDefaultWorkspace } = require('../../services/workspace.service');

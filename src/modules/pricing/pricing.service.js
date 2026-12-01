@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const BaseLinkerService = require('../offer-optimizer/baselinker.service');
 
 // Stała prowizji Allegro (można docelowo przenieść do bazy)

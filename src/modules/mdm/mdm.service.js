@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const pricingService = require('../pricing/pricing.service');
 const baselinkerService = require('../offer-optimizer/baselinker.service');
 const { exportLogger } = require('../../utils/logger');

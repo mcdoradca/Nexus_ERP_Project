@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const BaseLinkerService = require('../offer-optimizer/baselinker.service');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { generateWithRetry } = require('../offer-optimizer/ai.service');

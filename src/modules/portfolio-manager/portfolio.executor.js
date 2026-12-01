@@ -1,7 +1,6 @@
 const BaseLinkerService = require('../offer-optimizer/baselinker.service');
 const BundleOrchestrator = require('./bundle.orchestrator');
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 
 /**
  * Egzekutor Portfolio Managera (Ręce Nexusa)

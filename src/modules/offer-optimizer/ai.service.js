@@ -8,8 +8,7 @@ const https = require('https');
 const sharp = require('sharp');
 sharp.cache(false); // WyĹ‚Ä…czenie wbudowanego cache'u dla stabilnoĹ›ci RAM przy batchingu
 const FormData = require('form-data');
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../../core/prisma');
 const { STANDARD_PROMPT, COSMETIC_AUDITOR_PROMPT, VISION_AUDIT_PROMPT, getMasterPrompt } = require('./ai.prompts');
 const { buildPhotoroomRequest, cropForMacroSlot } = require('./photoroom.prompts');
 const cheerio = require('cheerio');

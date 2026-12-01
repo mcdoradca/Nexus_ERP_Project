@@ -1,5 +1,5 @@
-const { PrismaClient, Prisma } = require('@prisma/client');
-const prisma = new PrismaClient();
+const { Prisma } = require('@prisma/client');
+const prisma = require('../../core/prisma');
 const { GoogleGenAI } = require('@google/genai');
 const aiMetricsService = require('../../core/ai.metrics.service');
 const { extractIngredientsFromChunk, normalizeIngredientName } = require('./normalization');
