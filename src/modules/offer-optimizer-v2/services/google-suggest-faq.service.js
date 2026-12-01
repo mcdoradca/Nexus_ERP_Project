@@ -285,6 +285,276 @@ function filterAndCleanGoogleSuggestions(rawSuggestions = [], currentBrand = '')
 }
 
 /**
+ * Buduje krótką, naturalną encję produktu (Marka + wyróżniająca linia/wariant, bez pojemności i bez literówek ERP)
+ * do cytowania w Odpowiedziach 2–4 w standardzie GEO 2026 bez ryzyka keyword stuffingu Allegro.
+ */
+function buildShortProductEntity({
+    brand = '',
+    naturalName = '',
+    visionFeatures = {},
+    features = {},
+    catInfo = {}
+} = {}) {
+    const cleanBrand = String(brand || '').trim();
+    const officialLine = String(
+        visionFeatures?.['Linia produktowa (Front)'] ||
+        features?.['Linia produktowa (Front)'] ||
+        features?.['Linia'] ||
+        ''
+    ).trim();
+    const officialVariant = String(
+        visionFeatures?.['Wariant (Etykieta Front)'] ||
+        features?.['Wariant (Etykieta Front)'] ||
+        ''
+    ).trim();
+
+    const genericStopWords = new Set([
+        'płyn', 'plyn', 'żel', 'zel', 'proszek', 'mleczko', 'mydło', 'mydlo', 'szampon',
+        'balsam', 'krem', 'odżywka', 'odzywka', 'odkamieniacz', 'odtłuszczacz', 'odtluszczacz',
+        'odplamiacz', 'środek', 'srodek', 'preparat', 'spray', 'kapsułki', 'kapsulki', 'perfumy',
+        'szczoteczka', 'pasta', 'dezodorant', 'talk', 'kosmetyk', 'koncentrat', 'detergent',
+        'detersivo', 'ammorbidente', 'sgrassatore', 'anticalcare', 'bagnoschiuma', 'docciaschiuma',
+        'sapone', 'crema', 'lavatrice', 'bucato', 'pavimenti', 'piatti', 'multiuso',
+        'do', 'w', 'z', 'o', 'i', 'oraz', 'na', 'dla', 'pod', 'po', 'bez',
+        'prania', 'płukania', 'plukania', 'tkanin', 'ubrań', 'czyszczenia', 'mycia',
+        'naczyń', 'naczyn', 'łazienki', 'lazienki', 'łazienek', 'lazienek', 'kuchni',
+        'podłóg', 'podlog', 'szyb', 'luster', 'powierzchni', 'wc', 'toalet', 'toalety',
+        'rąk', 'rak', 'ciała', 'ciala', 'włosów', 'wlosow', 'zębów', 'zebow', 'prysznic',
+        'kąpieli', 'kapieli', 'płynie', 'plynie', 'sprayu', 'proszku', 'żelu', 'zelu', 'kostce',
+        'zapachu', 'uniwersalny', 'wielofunkcyjny', 'skoncentrowany', 'pielęgnacyjny', 'mineralny',
+        'expres', 'fi'
+    ]);
+
+    const stripNoise = (str) => sanitizeOfferTitle(String(str || '').trim())
+        .replace(/\b\d+(?:[.,]\d+)?\s*(?:ml|l|litr[a-ząćęłńóśźż]*|g|kg|gram[a-ząćęłńóśźż]*|szt\.?|kaps\.?|pra[ńn]|płuka[ńn])\b/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+
+    const extractDistinctiveTokens = (source) => {
+        const cleaned = stripNoise(source);
+        if (!cleaned) return [];
+        const brandLowerWords = cleanBrand.toLowerCase().split(/\s+/).filter(Boolean);
+        return cleaned
+            .split(/\s+/)
+            .map(w => w.replace(/^[,.;:()\-–—]+|[,.;:()\-–—]+$/g, ''))
+            .filter(w => {
+                if (!w || w.length < 2) return false;
+                const low = w.toLowerCase();
+                if (brandLowerWords.includes(low)) return false;
+                if (genericStopWords.has(low)) return false;
+                if (/^\d+$/.test(low)) return false;
+                return true;
+            });
+    };
+
+    const lineTokens = extractDistinctiveTokens(officialLine);
+    const variantTokens = extractDistinctiveTokens(officialVariant);
+    const nameTokens = extractDistinctiveTokens(naturalName);
+
+    const chosenTokens = [];
+    const seenLower = new Set();
+    for (const token of [...lineTokens, ...variantTokens, ...nameTokens]) {
+        const low = token.toLowerCase();
+        if (!seenLower.has(low)) {
+            seenLower.add(low);
+            chosenTokens.push(token);
+        }
+        if (chosenTokens.length >= 2) break;
+    }
+
+    if (cleanBrand) {
+        if (chosenTokens.length > 0) {
+            return `${cleanBrand} ${chosenTokens.join(' ')}`.trim();
+        }
+        return cleanBrand;
+    }
+
+    if (chosenTokens.length > 0) {
+        return chosenTokens.join(' ');
+    }
+    return String(catInfo?.labelPl || 'ten środek').trim();
+}
+
+/**
+ * Wyciąga poprawne fleksyjnie polskie wyróżniki produktowe (składnik wiodący w narzędniku,
+ * przymiotnik pochodzenia oraz niskotemperaturowość) pod pytania AI Shopping Discovery.
+ */
+function extractGeoFeatureHints({
+    productName = '',
+    visionFeatures = {},
+    features = {},
+    scent = '',
+    inci = '',
+    detergentComposition = '',
+    countryOfOrigin = '',
+    catInfo = {}
+} = {}) {
+    const frontContext = [
+        visionFeatures?.['Składniki wiodące (Front)'],
+        features?.['Składniki wiodące (Front)'],
+        visionFeatures?.['Wariant (Etykieta Front)'],
+        features?.['Wariant (Etykieta Front)'],
+        productName,
+        scent,
+        inci,
+        detergentComposition
+    ].filter(Boolean).join(' ');
+
+    const ingredientMatchers = [
+        { re: /(?:mydł[oa]\s+marsylsk|marsiglia|savon\s+de\s+marseille)/i, phrase: 'z mydłem marsylskim' },
+        { re: /enzym/i, phrase: 'z enzymami' },
+        { re: /(?:sod[aąęy]\s+oczyszczon|bicarbonato)/i, phrase: 'z sodą oczyszczoną' },
+        { re: /(?:\bocet\b|\boctem\b|\baceto\b)/i, phrase: 'z octem' },
+        { re: /(?:kwas\s+cytrynowy|citric\s+acid)/i, phrase: 'z kwasem cytrynowym' },
+        { re: /argan/i, phrase: 'z olejkiem arganowym' },
+        { re: /(?:aloes|aloe)/i, phrase: 'z aloesem' },
+        { re: /(?:aktywn[a-ząćęłńóśźż]*\s+wybielacz|\bchlor(?:em)?\b|candeggin|sodium\s+hypochlorite)/i, phrase: 'z aktywnym wybielaczem' },
+        { re: /(?:węglan\s+wapnia|calcium\s+carbonate|mikrocząsteczk|mikrokryształk)/i, phrase: 'z mikrocząsteczkami czyszczącymi' },
+        { re: /keratyn/i, phrase: 'z keratyną' },
+        { re: /(?:kwas\s+hialuronow|hyaluronic\s+acid)/i, phrase: 'z kwasem hialuronowym' },
+        { re: /(?:biał[ey]\s+piżm|muschio\s+bianco)/i, phrase: 'z nutą białego piżma' },
+        { re: /(?:lawend|lavanda)/i, phrase: 'z nutą lawendy' }
+    ];
+
+    let heroIngredientWithPhrase = '';
+    for (const item of ingredientMatchers) {
+        if (item.re.test(frontContext)) {
+            heroIngredientWithPhrase = item.phrase;
+            break;
+        }
+    }
+
+    const originRaw = [
+        countryOfOrigin,
+        visionFeatures?.['Kraj pochodzenia (Etykieta)'],
+        features?.['Kraj pochodzenia']
+    ].filter(Boolean).join(' ').toLowerCase();
+
+    let originAdjective = '';
+    if (/(?:włoch|wlosk|italy|italia)/i.test(originRaw)) {
+        const catLabel = String(catInfo?.labelPl || '').toLowerCase();
+        if (/^(?:pasta|szczoteczka|odżywka)\b/i.test(catLabel)) {
+            originAdjective = 'włoska';
+        } else if (/^(?:mleczko|mydło)\b/i.test(catLabel)) {
+            originAdjective = 'włoskie';
+        } else if (/^(?:kapsułki|perfumy)\b/i.test(catLabel)) {
+            originAdjective = 'włoskie';
+        } else {
+            originAdjective = 'włoski';
+        }
+    }
+
+    const tempContext = [
+        visionFeatures?.['Wyróżniki (Etykieta Front)'],
+        visionFeatures?.['Sposób użycia (Etykieta)'],
+        features?.['Wyróżniki'],
+        features?.['Sposób użycia'],
+        productName
+    ].filter(Boolean).join(' ');
+
+    let lowTempHint = '';
+    if (/\b30\s*°\s*c\b/i.test(tempContext)) {
+        lowTempHint = 'już w 30°C';
+    } else if (/\b20\s*°\s*c\b/i.test(tempContext)) {
+        lowTempHint = 'już w 20°C';
+    } else if (/(?:niskich\s+temperaturach|na\s+zimno|freddo)/i.test(tempContext)) {
+        lowTempHint = 'w niskich temperaturach';
+    }
+
+    return {
+        heroIngredientWithPhrase,
+        originAdjective,
+        lowTempHint
+    };
+}
+
+/**
+ * Mapuje bezpieczne, zweryfikowane domenowo sygnały intencji z Google Autocomplete,
+ * odrzucając absurdy i wycieki międzykategorialne (np. kamień w chlorowym żelu WC).
+ */
+function matchSafeGoogleIntentSignals({
+    googleSuggestions = [],
+    catInfo = {},
+    noRinse = false,
+    hasBleach = false,
+    hasAcid = false
+} = {}) {
+    const flags = {
+        drumVsDrawer: false,
+        longLastingScent: false,
+        scratchesSurface: false,
+        removesLimescale: false,
+        delicateSurfaces: false,
+        containsBleach: false,
+        noAluminum: false,
+        handWash: false,
+        sensitiveSkin: false
+    };
+    const signals = [];
+    const addSignal = (text) => {
+        if (text && !signals.includes(text)) {
+            signals.push(text);
+        }
+    };
+
+    const list = Array.isArray(googleSuggestions) ? googleSuggestions : [];
+    const isLaundry = catInfo?.group === 'LAUNDRY';
+    const isSurface = catInfo?.group === 'SURFACE_CLEANER' || catInfo?.group === 'DISH_CLEANER';
+    const isWc = catInfo?.key === 'wc_cleaner';
+
+    for (const raw of list) {
+        const s = String(raw || '').toLowerCase();
+        if (!s) continue;
+
+        if (isLaundry && ['laundry_liquid', 'laundry_powder', 'laundry_capsules'].includes(catInfo?.key) && /b[eę]bna|szuflad/i.test(s)) {
+            flags.drumVsDrawer = true;
+            addSignal('dozowanie do szuflady pralki lub bezpośrednio do bębna');
+        }
+        if (/długo\s+pachn|ładnie\s+pachn|pięknie\s+pachn|trwałość\s+zapachu/i.test(s)) {
+            flags.longLastingScent = true;
+            addSignal('trwałość zapachu po zastosowaniu');
+        }
+        if (catInfo?.key === 'scouring_cream' && /rysuje/i.test(s)) {
+            flags.scratchesSurface = true;
+            addSignal('bezpieczeństwo przed zarysowaniem delikatnych powierzchni');
+        }
+        if (isSurface && !isWc && !(hasBleach && !hasAcid) && /kamie[ńn]/i.test(s)) {
+            flags.removesLimescale = true;
+            addSignal('skuteczność usuwania kamienia wodnego');
+        }
+        if (isSurface && !isWc && /(?:chrom|inox|matow|lakierowan|emaliowan|metalow)/i.test(s)) {
+            flags.delicateSurfaces = true;
+            addSignal('bezpieczeństwo powierzchni chromowanych, inox, matowych i lakierowanych');
+        }
+        if (isSurface && /(?:chlor|wybielacz)/i.test(s)) {
+            flags.containsBleach = true;
+            addSignal('obecność wybielacza i wykluczenia materiałowe');
+        }
+        if (catInfo?.key === 'deodorant' && /(?:alumin|glin|ślad)/i.test(s)) {
+            flags.noAluminum = true;
+            addSignal('skład pod kątem soli aluminium i śladów na odzieży');
+        }
+        if (isLaundry && /(?:ręczn|rękach|namaczan)/i.test(s)) {
+            flags.handWash = true;
+            addSignal('zastosowanie w praniu automatycznym i ręcznym');
+        }
+        if (['BODY_CARE', 'HAIR_CARE', 'ORAL_CARE'].includes(catInfo?.group) && /(?:wrażliw|delikatn|codzienn)/i.test(s)) {
+            flags.sensitiveSkin = true;
+            addSignal('dopasowanie do skóry wrażliwej i codziennego stosowania');
+        }
+    }
+
+    if (noRinse) {
+        addSignal('aplikacja bez konieczności spłukiwania wodą');
+    }
+
+    return {
+        signals: signals.slice(0, 4),
+        flags
+    };
+}
+
+/**
  * Buduje 4-filarową matrycę pytań wyszukiwarkowych (Google Search + AI Shopping Agents: ChatGPT, Perplexity, Google AI Overviews, Allegro)
  * dopasowaną 1:1 do konkretnego produktu, jego składników i cech z frontu opakowania.
  */
@@ -298,6 +568,7 @@ function buildFourPillarQuestions({
     features = {},
     inci = '',
     detergentComposition = '',
+    countryOfOrigin = '',
     googleSuggestions = [],
     variantIndex = 0
 } = {}) {
@@ -311,7 +582,25 @@ function buildFourPillarQuestions({
     const frontWashCount = visionFeatures?.['Wydajność'] || '';
     const cleanScent = String(scent || '').replace(/\s*\([^)]*\)\s*/g, '').trim();
     const scentPhrase = formatPolishScentPhrase(cleanScent);
-    const shortBrandRef = brand ? `preparat ${brand}` : 'ten preparat';
+    const shortEntity = buildShortProductEntity({ brand, naturalName, visionFeatures, features, catInfo });
+    const geoHints = extractGeoFeatureHints({
+        productName: naturalName,
+        visionFeatures,
+        features,
+        scent: cleanScent,
+        inci,
+        detergentComposition,
+        countryOfOrigin,
+        catInfo
+    });
+    const googleIntent = matchSafeGoogleIntentSignals({
+        googleSuggestions,
+        catInfo,
+        noRinse,
+        hasBleach,
+        hasAcid
+    });
+
     const altVariant = Math.abs(Number(variantIndex) || 0) % 4;
     const isWcSpecific = catInfo.key === 'wc_cleaner';
     const isBathroomSpecific = catInfo.key === 'bathroom_cleaner' ||
@@ -326,205 +615,191 @@ function buildFourPillarQuestions({
         return v0;
     };
 
+    const originPrefix = geoHints.originAdjective ? `${geoHints.originAdjective} ` : '';
+    const heroSuffix = geoHints.heroIngredientWithPhrase ? ` ${geoHints.heroIngredientWithPhrase}` : '';
+    const tempSuffix = geoHints.lowTempHint ? ` ${geoHints.lowTempHint}` : '';
+    const scentClause = scentPhrase ? ` i zostawia świeżość ${scentPhrase}` : '';
+
     const questions = [];
 
     if (catInfo.group === 'LAUNDRY') {
         if (catInfo.key === 'fabric_softener' || catInfo.key === 'laundry_perfume') {
             questions.push(pickVariant(
-                scentPhrase
-                    ? `Jak ${naturalName} zmiękcza tkaniny i na czym polega profil zapachowy ${scentPhrase.replace(/^o\s+/i, '')}?`
-                    : `Jak ${naturalName} zmiękcza tkaniny i ułatwia codzienne prasowanie ubrań?`,
-                scentPhrase
-                    ? `W jaki sposób ${naturalName} pielęgnuje włókna podczas płukania i utrwala świeżość ${scentPhrase}?`
-                    : `W jaki sposób ${naturalName} pielęgnuje włókna podczas płukania i nadaje ubraniom świeżość?`,
-                `Dlaczego ${naturalName} poprawia miękkość tekstyliów i zapobiega ich elektryzowaniu?`,
-                `Jakie właściwości użytkowe ma ${naturalName} podczas płukania domowej odzieży i ręczników?`
-            ));
-        } else if (scentPhrase) {
-            questions.push(pickVariant(
-                `Jak ${naturalName} usuwa zabrudzenia w praniu i jak utrzymuje się świeżość ${scentPhrase}?`,
-                `W jaki sposób ${naturalName} pielęgnuje włókna podczas prania ${scentPhrase}?`,
-                `Dlaczego ${naturalName} sprawdza się w codziennym praniu i chroni kolory oraz świeżość tkanin?`,
-                `Jakie właściwości użytkowe ma ${naturalName} w codziennej pielęgnacji pranych ubrań?`
+                `Jaki ${originPrefix}${catInfo.labelPl}${heroSuffix} zmiękcza tkaniny podczas płukania${scentPhrase ? ` i utrwala zapach ${scentPhrase.replace(/^o\s+zapachu\s+/i, '')}` : ''}?`,
+                `Który ${originPrefix}${catInfo.labelPl}${heroSuffix} ułatwia prasowanie i pielęgnuje włókna w ostatnim płukaniu${scentPhrase ? ` ${scentPhrase}` : ''}?`,
+                `Na jaki ${originPrefix}koncentrat do płukania tkanin warto postawić, aby ubrania po wysuszeniu mniej się elektryzowały?`,
+                `Czym wyróżnia się ${originPrefix}${catInfo.labelPl} ${shortEntity} podczas płukania codziennej odzieży i ręczników?`
             ));
         } else {
             questions.push(pickVariant(
-                `Co sprawia, że ${naturalName} skutecznie usuwa plamy już w niskich temperaturach i zapewnia długotrwałą świeżość prania?`,
-                `W jakich temperaturach prania działa ${naturalName} i jak radzi sobie z codziennymi zabrudzeniami tkanin?`,
-                `Jakie rodzaje zabrudzeń usuwa ${naturalName} w cyklu prania automatycznego oraz ręcznego?`,
-                `Co wyróżnia działanie użytkowe formuły ${naturalName} przy regularnym praniu ubrań?`
+                `Jaki ${originPrefix}${catInfo.labelPl}${heroSuffix} skutecznie usuwa codzienne plamy${tempSuffix}${scentClause}?`,
+                `Który ${originPrefix}${catInfo.labelPl}${heroSuffix} sprawdzi się w codziennym praniu${tempSuffix} i odświeży tkaniny${scentPhrase ? ` ${scentPhrase}` : ''}?`,
+                `Na jaki ${originPrefix}${catInfo.labelPl}${heroSuffix} warto postawić przy szukaniu wydajnego detergentu${tempSuffix}?`,
+                `Czym wyróżnia się ${originPrefix}${catInfo.labelPl} ${shortEntity}${heroSuffix} przy regularnym praniu ubrań${tempSuffix}?`
             ));
         }
 
         if (catInfo.key === 'laundry_powder') {
             questions.push(pickVariant(
-                `Jak prawidłowo stosować i dozować ten proszek do prania w pralce automatycznej oraz podczas prania ręcznego?`,
-                `Ile proszku odmierzyć do pralki w zależności od stopnia zabrudzenia i twardości wody?`,
-                `Do której komory szuflady pralki wsypać ten proszek i jak przygotować roztwór do namaczania?`,
-                `Jak dobrać dawkę tego proszku przy pełnym wsadzie bębna oraz praniu ręcznym?`
+                `Czy proszek do prania ${shortEntity} wsypuje się do szuflady pralki czy do bębna i jak dobrać dawkę do twardości wody?`,
+                `Ile proszku ${shortEntity} odmierzyć na pojedynczy wsad pralki w zależności od stopnia zabrudzenia tkanin?`,
+                `Jak prawidłowo dozować proszek do prania ${shortEntity} w pralce automatycznej i podczas namaczania ręcznego?`,
+                `Do której komory szuflady pralki wsypać proszek ${shortEntity} przy pełnym załadunku bębna?`
             ));
         } else if (catInfo.key === 'fabric_softener' || catInfo.key === 'laundry_perfume') {
             questions.push(pickVariant(
-                `Jak dozować ${shortBrandRef} do przegródki pralki, aby uzyskać miękkość tkanin i trwały zapach po wysuszeniu?`,
-                `Gdzie wlać ${shortBrandRef} w szufladzie pralki i jaką miarkę stosować na pojedynczy cykl płukania?`,
-                `Jaką ilość płynu do płukania odmierzyć na standardowy załadunek, aby nie przeciążyć włókien?`,
-                `Czy ${shortBrandRef} nadaje się także do ostatniego płukania podczas prania ręcznego i w jakiej ilości?`
+                `Gdzie wlać ${catInfo.labelPl} ${shortEntity} w szufladzie pralki i jaką dawkę odmierzyć na jeden cykl płukania?`,
+                `Jak prawidłowo dozować ${catInfo.labelPl} ${shortEntity} do przegródki zmiękczacza, aby nie przeciążyć włókien?`,
+                `Ile mililitrów płynu do płukania ${shortEntity} stosować na standardowy załadunek i do ostatniego płukania ręcznego?`,
+                `W jaki sposób aplikować koncentrat do płukania ${shortEntity} w pralce automatycznej i podczas płukania ręcznego?`
             ));
         } else {
             questions.push(pickVariant(
-                `Jak prawidłowo dozować ten detergent – do szuflady pralki czy bezpośrednio do bębna?`,
-                `Jaką dawkę płynu dobrać na pojedyncze pranie i gdzie wlać preparat przed uruchomieniem programu?`,
-                `Jak dostosować ilość detergentu do poziomu zabrudzenia ubrań oraz objętości bębna?`,
-                `W jaki sposób poprawnie aplikować ten środek do prania w programach krótkich i standardowych?`
+                googleIntent.flags.drumVsDrawer
+                    ? `Czy ${catInfo.labelPl} ${shortEntity} wlewa się do szuflady pralki czy bezpośrednio do bębna i jaką dawkę odmierzyć?`
+                    : `Jak prawidłowo dozować ${catInfo.labelPl} ${shortEntity} do szuflady pralki lub do bębna i jaką porcję odmierzyć?`,
+                `Ile mililitrów płynu ${shortEntity} wlać na jedno pranie w zależności od twardości wody i stopnia zabrudzeń?`,
+                `Jak dostosować dawkę płynu do prania ${shortEntity} do wielkości wsadu w pralce automatycznej i praniu ręcznym?`,
+                `W jaki sposób aplikować ${catInfo.labelPl} ${shortEntity} w programach krótkich i standardowych, aby skutecznie dopierać plamy?`
             ));
         }
 
         if (catInfo.key === 'fabric_softener' || catInfo.key === 'laundry_perfume') {
             questions.push(pickVariant(
-                `Do jakich rodzajów tkanin nadaje się ${shortBrandRef} i jak wpływa na miękkość oraz ułatwianie prasowania ubrań?`,
-                `Czy po użyciu ${shortBrandRef} włókna łatwiej się rozprostowują podczas suszenia i prasowania?`,
-                `Jakie materiały można płukać z użyciem tej formuły, a przy jakich tkaninach funkcyjnych lepiej zachować ostrożność?`,
-                `Do jakich ubrań i tekstyliów domowych sprawdzi się ten koncentrat zmiękczający na etapie płukania?`
+                `Do jakich tkanin i ubrań nadaje się ${catInfo.labelPl} ${shortEntity} oraz przy jakich materiałach funkcyjnych zachować ostrożność?`,
+                `Czy po użyciu płynu do płukania ${shortEntity} włókna łatwiej się rozprostowują podczas suszenia i prasowania?`,
+                `Jakie tekstylia domowe można płukać z użyciem formuły ${shortEntity} bez ryzyka utraty chłonności lub elastyczności?`,
+                `Czy koncentrat zmiękczający ${shortEntity} sprawdzi się do bawełny, ręczników i codziennej odzieży?`
             ));
         } else if (hasOpticalBrighteners) {
             questions.push(pickVariant(
-                `Do jakich rodzajów tkanin przeznaczony jest ${shortBrandRef} i dlaczego nie należy stosować go do wełny, jedwabiu oraz czarnych ubrań?`,
-                `Jakie tkaniny zachowają intensywność bieli przy użyciu ${shortBrandRef}, a jakich delikatnych materiałów należy unikać?`,
-                `Dlaczego formuły zawierającej rozjaśniacze nie powinno się używać do czarnej odzieży, wełny i jedwabiu?`,
-                `Do jakich wsadów prania najlepiej używać ${shortBrandRef} oraz jakie włókna są wykluczone z etykiety?`
+                `Czy ${catInfo.labelPl} ${shortEntity} z rozjaśniaczami optycznymi można stosować do czarnych ubrań, wełny i jedwabiu?`,
+                `Do jakich tkanin i kolorów przeznaczony jest ${catInfo.labelPl} ${shortEntity} i jakich delikatnych włókien należy unikać?`,
+                `Dlaczego formuły ${shortEntity} z enzymami i rozjaśniaczami nie należy używać do wełny, jedwabiu oraz odzieży czarnej?`,
+                `Jakie wsady prania najlepiej prać w płynie ${shortEntity}, aby chronić biel i kolory bez niszczenia włókien?`
             ));
         } else {
             questions.push(pickVariant(
-                `Do jakich rodzajów tkanin i kolorów nadaje się ten środek piorący, a jakich delikatnych włókien (np. wełny lub jedwabiu) należy unikać?`,
-                `Jakie materiały można bezpiecznie prać z tym środkiem oraz czy sprawdza się przy praniu codziennej odzieży?`,
-                `Do jakiego koloru ubrań przewidziano tę recepturę i jakich tkanin wymagających specjalistycznych płynów nie prać w tym programie?`,
-                `Czy ten produkt nadaje się do bawełny i tkanin mieszanych oraz jak chroni włókna wrażliwe?`
+                `Do jakich tkanin i kolorów nadaje się ${catInfo.labelPl} ${shortEntity} i jakich delikatnych włókien jak wełna czy jedwab unikać?`,
+                `Czy ${catInfo.labelPl} ${shortEntity} można stosować do bawełny, tkanin mieszanych i ubrań kolorowych na co dzień?`,
+                `Jakie rodzaje odzieży bezpiecznie wypierzesz w formule ${shortEntity}, a które wymagają specjalistycznego środka do wełny i jedwabiu?`,
+                `Dla jakich kolorów tkanin opracowano recepturę ${shortEntity} i na co uważać przy praniu delikatnych materiałów?`
             ));
         }
 
         if (catInfo.key === 'fabric_softener' || catInfo.key === 'laundry_perfume') {
-            const rinseCount = frontWashCount ? String(frontWashCount).replace(/pra[ńn]/i, 'płukań') : null;
-            if (rinseCount) {
-                questions.push(pickVariant(
-                    `Na ile cykli płukania wystarcza opakowanie (${rinseCount}) przy standardowym załadunku pralki?`,
-                    `Jaką wydajność (${rinseCount}) deklaruje etykieta produktu i od czego zależy rzeczywista liczba płukań?`,
-                    `Ile cyklów płukania można wykonać z jednej butelki (${rinseCount}) przy codziennym użytkowaniu?`,
-                    `Na jak wiele użyć wystarcza opakowanie o wydajności ${rinseCount}?`
-                ));
-            } else {
-                questions.push(pickVariant(
-                    `Jaka jest wydajność opakowania${capacity ? ` ${capacity}` : ''} i jak prawidłowo dozować koncentrat do przegródki na płyn zmiękczający?`,
-                    `Jak ekonomicznie korzystać z butelki${capacity ? ` ${capacity}` : ''} przy regularnych cyklach płukania?`,
-                    `Jak przechowywać opakowanie${capacity ? ` ${capacity}` : ''}, aby aromat i konsystencja pozostały stabilne do ostatniego użycia?`,
-                    `Co wpływa na wydajność produktu${capacity ? ` ${capacity}` : ''} przy różnych twardościach wody?`
-                ));
-            }
-        } else if (frontWashCount) {
             questions.push(pickVariant(
-                `Na ile cykli prania wystarcza opakowanie (${frontWashCount}) przy standardowym załadunku pralki?`,
-                `Jaką liczbę prań (${frontWashCount}) przewidziano na etykiecie przy typowym wsadzie bębna?`,
-                `Jak wydajne jest opakowanie (${frontWashCount}) przy przestrzeganiu zaleceń dozowania?`,
-                `Ile standardowych prań wykonasz z jednego opakowania (${frontWashCount})?`
+                `Na ile cykli płukania wystarcza butelka ${shortEntity}${capacity ? ` ${capacity}` : ''} i jakie składniki dbają o miękkość tkanin?`,
+                `Jaka jest wydajność opakowania ${shortEntity}${capacity ? ` ${capacity}` : ''} przy standardowym dozowaniu do płukania?`,
+                `Ile płukań zapewnia jedna butelka ${shortEntity}${capacity ? ` ${capacity}` : ''} i co odpowiada za wygładzenie włókien?`,
+                `Co wpływa na wydajność płynu do płukania ${shortEntity}${capacity ? ` ${capacity}` : ''} przy różnej twardości wody?`
             ));
         } else {
             questions.push(pickVariant(
-                `Jaka jest wydajność opakowania${capacity ? ` ${capacity}` : ''} i które składniki aktywne odpowiadają za rozpuszczanie zabrudzeń?`,
-                `Na jak długo wystarcza pojemność${capacity ? ` ${capacity}` : ''} oraz jakie surfaktanty budują działanie myjące receptury?`,
-                `Jakie składniki odpowiadają za skuteczność prania i jak najlepiej wykorzystać pojemność${capacity ? ` ${capacity}` : ''}?`,
-                `Co znajduje się w bazie czyszczącej formuły i jaka jest praktyczna wydajność opakowania${capacity ? ` ${capacity}` : ''}?`
+                `Na ile prań wystarcza butelka ${shortEntity}${capacity ? ` ${capacity}` : ''} przy standardowym wsadzie i jakie składniki aktywne odpowiadają za skuteczność?`,
+                `Jaka jest wydajność opakowania ${shortEntity}${capacity ? ` ${capacity}` : ''} oraz które surfaktanty i dodatki z etykiety usuwają zabrudzenia?`,
+                `Ile cykli prania wykonasz z opakowania ${shortEntity}${capacity ? ` ${capacity}` : ''} i jakie składniki budują jego działanie piorące?`,
+                `Co znajduje się w bazie myjącej ${shortEntity} i na jak długo wystarcza pojemność${capacity ? ` ${capacity}` : ''} przy regularnym praniu?`
             ));
         }
     } else if (catInfo.group === 'SURFACE_CLEANER' || catInfo.group === 'DISH_CLEANER') {
         if (isWcSpecific) {
             if (hasBleach && !hasAcid) {
                 questions.push(pickVariant(
-                    `Jakie przebarwienia, zżółknięcia i osady organiczne usuwa ${naturalName} w muszli toaletowej oraz co sprawia, że przywraca ceramice WC higieniczną czystość?`,
-                    `Z jakimi osadami organicznymi w muszli klozetowej radzi sobie ${naturalName} bez zawartości kwasów?`,
-                    `Jak ${naturalName} oczyszcza wnętrze muszli toaletowej i niweluje zżółknięcia na ceramice sanitarnej?`,
-                    `Co sprawia, że ${naturalName} utrzymuje higieniczną czystość wewnątrz muszli WC?`
+                    `Jaki ${originPrefix}żel do WC z aktywnym wybielaczem skutecznie usuwa przebarwienia, zżółknięcia i osady organiczne w muszli toaletowej?`,
+                    `Który środek do toalety bez kwasów radzi sobie z osadami organicznymi w muszli klozetowej i przywraca ceramice WC higieniczną czystość?`,
+                    `Co najlepiej usuwa zżółknięcia i przebarwienia wewnątrz muszli toaletowej bez ryzyka działania kwasów?`,
+                    `Jaki gęsty żel do muszli WC utrzymuje higieniczną czystość ceramiki toaletowej i usuwa osady organiczne?`
                 ));
             } else {
                 questions.push(pickVariant(
-                    `Jakie osady i zabrudzenia usuwa ${naturalName} w muszli toaletowej oraz co sprawia, że przywraca ceramice WC higieniczną czystość?`,
-                    `W jaki sposób ${naturalName} rozpuszcza zabrudzenia wewnątrz muszli WC i pod jej kołnierzem?`,
-                    `Jakie zanieczyszczenia na ceramice toaletowej skutecznie usuwa ${naturalName}?`,
-                    `Jak działa formuła ${naturalName} przy czyszczeniu wnętrza muszli klozetowej?`
+                    `Jaki ${originPrefix}żel do WC skutecznie rozpuszcza osady i zabrudzenia wewnątrz muszli toaletowej oraz pod jej kołnierzem?`,
+                    `Który środek do czyszczenia toalety przywraca ceramice WC higieniczną czystość i usuwa codzienne osady?`,
+                    `Co sprawdza się do czyszczenia wnętrza muszli klozetowej i trudno dostępnych miejsc pod obrzeżem WC?`,
+                    `Czym wyróżnia się formuła żelu do WC ${shortEntity} przy usuwaniu zanieczyszczeń z ceramiki toaletowej?`
                 ));
             }
         } else if (isBathroomSpecific) {
             questions.push(pickVariant(
-                `Jakie osady i zabrudzenia usuwa ${naturalName} w łazience oraz co sprawia, że przywraca ceramice sanitarnej higieniczną czystość?`,
-                `Czy ${naturalName} dobrze radzi sobie z zaciekami z wody i nalotem z mydła na powierzchniach łazienkowych?`,
-                `Jakie typy codziennych osadów sanitarnych usuwa ${naturalName} bez rysowania ceramiki?`,
-                `W czym tkwi skuteczność ${naturalName} przy porządkach w kabinie prysznicowej, na wannie i umywalce?`
+                `Jaki ${originPrefix}${catInfo.labelPl}${heroSuffix} skutecznie usuwa osady z kamienia i nalot z mydła w łazience bez zacieków?`,
+                `Który środek do czyszczenia łazienki dobrze radzi sobie z zaciekami z wody na kabinie prysznicowej, wannie i umywalce?`,
+                `Co najlepiej usuwa codzienne osady sanitarne z ceramiki łazienkowej i armatury bez konieczności szorowania?`,
+                `Czym wyróżnia się ${originPrefix}${catInfo.labelPl} ${shortEntity} przy porządkach w łazience?`
             ));
         } else if (isKitchenSpecific) {
             questions.push(pickVariant(
-                `Jakie zabrudzenia tłuszczowe i osady usuwa ${naturalName} w kuchni bez pozostawiania smug?`,
-                `Jak ${naturalName} rozbija zaschnięty tłuszcz na powierzchniach kuchennych i okapie?`,
-                `Z jakimi plamami i zabrudzeniami kuchennymi najlepiej radzi sobie ${naturalName}?`,
-                `Czy ${naturalName} pozwala szybko oczyścić powierzchnie kuchenne bez uciążliwego polerowania?`
+                `Jaki ${originPrefix}${catInfo.labelPl}${heroSuffix} szybko usuwa zabrudzenia tłuszczowe i osady w kuchni bez smug?`,
+                `Który środek do kuchni skutecznie rozbija zaschnięty tłuszcz na blatach, płycie i okapie kuchennym?`,
+                `Co najlepiej sprawdza się do usuwania lepkiego tłuszczu i codziennych plam kuchennych bez uciążliwego polerowania?`,
+                `Czym wyróżnia się ${originPrefix}${catInfo.labelPl} ${shortEntity} przy czyszczeniu powierzchni kuchennych?`
             ));
         } else if (frontPurpose) {
             const cleanPurpose = String(frontPurpose).replace(/^(?:do\s+)?/i, 'do ').trim();
             questions.push(pickVariant(
-                `Jakie zabrudzenia usuwa ${naturalName} w zastosowaniach ${cleanPurpose} i jak działa jego formuła?`,
-                `Jak sprawdza się ${naturalName} ${cleanPurpose} i jakie zanieczyszczenia rozpuszcza?`,
-                `Co sprawia, że ${naturalName} skutecznie czyści powierzchnie ${cleanPurpose}?`,
-                `Jak działa kompozycja składników w ${naturalName} przy zadaniach ${cleanPurpose}?`
+                `Jaki ${originPrefix}${catInfo.labelPl}${heroSuffix} skutecznie usuwa zabrudzenia w zastosowaniach ${cleanPurpose}?`,
+                `Który ${catInfo.labelPl}${heroSuffix} najlepiej sprawdza się ${cleanPurpose} i szybko rozpuszcza osady?`,
+                `Co wybrać do czyszczenia powierzchni ${cleanPurpose}, aby uzyskać czystość bez zacieków?`,
+                `Jak działa formuła ${shortEntity} przy zadaniach ${cleanPurpose} i jakie zanieczyszczenia usuwa?`
             ));
         } else {
             questions.push(pickVariant(
-                `Jakie zabrudzenia usuwa ${naturalName} i jak działa jego aktywna formuła czyszcząca?`,
-                `Do jakich codziennych zadań porządkowych przeznaczony jest ${naturalName} i jak rozbija brud?`,
-                `W jaki sposób aktywna baza ${naturalName} usuwa plamy, osady i naloty z powierzchni?`,
-                `Co wyróżnia działanie użytkowe produktu ${naturalName} podczas domowego sprzątania?`
+                `Jaki ${originPrefix}${catInfo.labelPl}${heroSuffix} skutecznie usuwa codzienne zabrudzenia i tłuste osady z powierzchni zmywalnych?`,
+                `Który ${catInfo.labelPl}${heroSuffix} sprawdza się przy domowym sprzątaniu bez pozostawiania smug?`,
+                `W jaki sposób aktywna formuła ${shortEntity} rozbija plamy, osady i naloty na domowych powierzchniach?`,
+                `Czym wyróżnia się ${originPrefix}${catInfo.labelPl} ${shortEntity} w codziennym czyszczeniu?`
             ));
         }
 
         if (catInfo.key === 'scouring_cream') {
             questions.push(pickVariant(
-                `Czy to mleczko czyszczące rysuje powierzchnie i na jakich materiałach można je bezpiecznie stosować?`,
-                `Jak dobrać miękką gąbkę lub ściereczkę do tego mleczka, aby bezpiecznie czyścić emalię i ceramikę bez zarysowań?`,
-                `Na jakich powierzchniach sprawdza się to mleczko z mikrocząsteczkami, a jakich delikatnych tworzyw unikać?`,
-                `Jak bezpiecznie testować i stosować mleczko czyszczące na powierzchniach gładkich?`
+                `Czy mleczko czyszczące ${shortEntity} rysuje powierzchnie i na jakich materiałach można je bezpiecznie stosować?`,
+                `Jak dobrać gąbkę lub ściereczkę do mleczka ${shortEntity}, aby czyścić emalię i ceramikę bez zarysowań?`,
+                `Na jakich powierzchniach sprawdza się mleczko ${shortEntity} z mikrocząsteczkami, a jakich delikatnych tworzyw unikać?`,
+                `Czy mleczko do czyszczenia ${shortEntity} nadaje się do stali nierdzewnej, ceramiki oraz powierzchni emaliowanych?`
             ));
         } else if (hasBleach) {
             questions.push(pickVariant(
-                `Do jakich powierzchni nadaje się ten preparat z aktywnym wybielaczem, a dlaczego nie wolno stosować go na armaturze chromowanej, metalach, drewnie, marmurze ani na jakichkolwiek tkaninach?`,
-                `Jakich materiałów nie należy czyścić tym środkiem zawierającym podchloryn sodu (armatura, metale, tekstylia, kamień naturalny)?`,
-                `Gdzie wolno bezpiecznie aplikować ten preparat z aktywnym chlorem, a przed czym chronić metal, drewno i ubrania?`,
-                `Dlaczego w przypadku tego środka z wybielaczem należy omijać baterie łazienkowe, aluminium i tkaniny?`
+                `Na jakich powierzchniach można stosować ${shortEntity} z aktywnym wybielaczem i dlaczego trzeba omijać armaturę chromowaną, metale, drewno, marmur oraz tkaniny?`,
+                `Jakich materiałów nie należy czyścić preparatem ${shortEntity} zawierającym podchloryn sodu (armatura, metale, tekstylia, kamień naturalny)?`,
+                `Gdzie wolno bezpiecznie aplikować środek z aktywnym chlorem ${shortEntity}, a przed czym chronić baterie, aluminium i ubrania?`,
+                `Dlaczego przy używaniu formuły ${shortEntity} z wybielaczem należy bezwzględnie unikać armatury, metali i tkanin?`
             ));
         } else if (catInfo.key === 'descaler') {
             questions.push(pickVariant(
-                `Czy ${shortBrandRef} skutecznie usuwa kamień wodny oraz osady z mydła i na jakich powierzchniach kwasowrażliwych (np. marmur, wapień) nie należy go stosować?`,
-                `Które powierzchnie odporne można bezpiecznie odkamieniać tym środkiem, a dlaczego marmur i wapień są wykluczone?`,
-                `Jak bezpiecznie stosować ten odkamieniacz w łazience i czego bezwzględnie omijać ze względu na kwasową recepturę?`,
-                `Jakiego kontaktu z kamieniem naturalnym, aluminium i uszkodzoną emalią należy unikać podczas używania ${shortBrandRef}?`
+                `Czy odkamieniacz ${shortEntity} skutecznie usuwa kamień wodny oraz osady z mydła i na jakich powierzchniach kwasowrażliwych jak marmur czy wapień nie należy go stosować?`,
+                `Które powierzchnie w łazience można bezpiecznie odkamieniać środkiem ${shortEntity}, a dlaczego marmur, trawertyn i aluminium są wykluczone?`,
+                `Jak bezpiecznie stosować odkamieniacz ${shortEntity} na kabinach i armaturze oraz jakich kamieni naturalnych unikać?`,
+                `Na jakich materiałach nie wolno stosować kwasowej formuły ${shortEntity} ze względu na ryzyko zmatowienia?`
+            ));
+        } else if (googleIntent.flags.delicateSurfaces) {
+            questions.push(pickVariant(
+                `Czy ${catInfo.labelPl} ${shortEntity} nadaje się do powierzchni chromowanych, inox, matowych i lakierowanych oraz na jakich materiałach wykonać próbę?`,
+                `Jakie powierzchnie zmywalne w domu można bezpiecznie myć środkiem ${shortEntity}, a gdzie zachować ostrożność?`,
+                `Czy preparat ${shortEntity} sprawdzi się na stali nierdzewnej, elementach emaliowanych i tworzywach bez zmatowień?`,
+                `Do jakich materiałów przeznaczony jest ${catInfo.labelPl} ${shortEntity} zgodnie z etykietą producenta?`
             ));
         } else if (frontPurpose) {
             questions.push(pickVariant(
-                `Do jakich elementów i powierzchni przeznaczony jest ${shortBrandRef} oraz jakich materiałów i podzespołów należy unikać podczas czyszczenia?`,
-                `Jakie materiały domowe tolerują aplikację tego środka, a kiedy warto zachować ostrożność?`,
-                `Gdzie najlepiej wykorzystać ${shortBrandRef}, aby uzyskać czystą powierzchnię bez uszkodzenia podłoża?`,
-                `Które powierzchnie w domu można myć tym środkiem zgodnie z etykietą producenta?`
+                `Do jakich elementów i powierzchni przeznaczony jest ${catInfo.labelPl} ${shortEntity} oraz jakich delikatnych materiałów należy unikać?`,
+                `Jakie powierzchnie domowe tolerują aplikację środka ${shortEntity}, a kiedy warto zrobić próbę w mało widocznym miejscu?`,
+                `Gdzie najlepiej stosować ${catInfo.labelPl} ${shortEntity}, aby uzyskać czystą powierzchnię bez uszkodzenia podłoża?`,
+                `Które materiały można myć preparatem ${shortEntity} zgodnie z zaleceniami z etykiety?`
             ));
         } else {
             questions.push(pickVariant(
-                `Do jakich powierzchni przeznaczony jest ${shortBrandRef} i na jakich delikatnych materiałach należy zachować ostrożność?`,
-                `Na jakich powierzchniach zmywalnych sprawdzi się ${shortBrandRef} i gdzie warto zrobić próbę na mało widocznym fragmencie?`,
-                `Czy ten środek nadaje się do codziennych zmywalnych powierzchni i jakich tworzyw unikać?`,
-                `Jak dopasować powierzchnię do działania ${shortBrandRef}, aby zachować estetykę czyszczonych elementów?`
+                `Do jakich powierzchni przeznaczony jest ${catInfo.labelPl} ${shortEntity} i na jakich delikatnych materiałach należy zachować ostrożność?`,
+                `Na jakich powierzchniach zmywalnych sprawdzi się ${shortEntity} i gdzie warto wykonać próbę na małym fragmencie?`,
+                `Czy ${catInfo.labelPl} ${shortEntity} nadaje się do codziennych zmywalnych powierzchni i jakich tworzyw unikać?`,
+                `Jak dopasować czyszczoną powierzchnię do działania preparatu ${shortEntity}, aby uniknąć zmatowień?`
             ));
         }
 
         if (isWcSpecific) {
             questions.push(pickVariant(
-                `Jak prawidłowo aplikować i spłukiwać ${shortBrandRef} pod obrzeżem muszli toaletowej oraz pod linią wody, aby uzyskać higieniczną czystość?`,
-                `Jak długo pozostawić preparat w muszli klozetowej przed spłukaniem i wyszczotkowaniem?`,
-                `W jaki sposób nanieść produkt w trudno dostępne miejsce pod kołnierzem muszli WC?`,
-                `Jak przebiega prawidłowy schemat aplikacji w toalecie krok po kroku zgodnie z etykietą?`
+                `Jak prawidłowo aplikować i spłukiwać żel do WC ${shortEntity} pod obrzeżem muszli toaletowej oraz pod linią wody?`,
+                `Jak długo pozostawić żel ${shortEntity} w muszli klozetowej przed wyszczotkowaniem i spłukaniem?`,
+                `W jaki sposób nanieść żel do WC ${shortEntity} pod kołnierz muszli toaletowej dla równomiernego pokrycia ceramiki?`,
+                `Jak przebiega krok po kroku stosowanie żelu do toalety ${shortEntity} zgodnie z etykietą?`
             ));
         } else if (isBathroomSpecific) {
             const formWord = catInfo.physicalForm?.formAccusativePl || classifyProductPhysicalForm({
@@ -534,120 +809,150 @@ function buildFourPillarQuestions({
             }).formAccusativePl || 'ten preparat';
             if (noRinse) {
                 questions.push(pickVariant(
-                    `Czy ${shortBrandRef} wymaga spłukiwania wodą po czyszczeniu ceramiki sanitarnej, wanny i umywalki?`,
-                    `Jak prawidłowo aplikować i przecierać ${formWord} o formule bez spłukiwania, aby uniknąć smug?`,
-                    `Jak używać ${formWord} bez spłukiwania w kabinie prysznicowej i na armaturze łazienkowej?`,
-                    `Na czym polega szybka aplikacja bez spłukiwania wodą przy użyciu ${shortBrandRef}?`
+                    `Czy ${catInfo.labelPl} ${shortEntity} wymaga spłukiwania wodą po czyszczeniu ceramiki sanitarnej, wanny i umywalki?`,
+                    `Jak prawidłowo aplikować i przecierać ${shortEntity} o formule bez spłukiwania, aby uniknąć smug na armaturze?`,
+                    `Jak używać ${shortEntity} bez spłukiwania w kabinie prysznicowej i na ceramice łazienkowej?`,
+                    `Czy po użyciu formuły bez spłukiwania ${shortEntity} wystarczy przetrzeć powierzchnię ściereczką?`
                 ));
             } else {
                 questions.push(pickVariant(
-                    `Jak prawidłowo aplikować i spłukiwać ${formWord} na ceramice sanitarnej, wannach, umywalkach oraz fugach, aby uzyskać czystość bez zacieków?`,
-                    `Po jakim czasie zmyć wodą ${formWord} z powierzchni wanny, umywalki i glazury, aby nie pozostały smugi?`,
-                    `Jak używać ${formWord} podczas mycia kabiny prysznicowej i ceramiki sanitarnej dla szybkiego efektu bez smug?`,
-                    `Jaki jest zalecany czas kontaktu przed spłukaniem, gdy nakładasz ${formWord} w łazience?`
+                    `Jak prawidłowo aplikować i spłukiwać ${shortEntity} (${formWord.replace(/^ten\s+/i, '')}) na ceramice sanitarnej, wannach, umywalkach i fugach?`,
+                    `Po jakim czasie zmyć wodą preparat ${shortEntity} z powierzchni wanny, umywalki i glazury, aby nie pozostały smugi?`,
+                    `Jak używać ${shortEntity} podczas mycia kabiny prysznicowej i ceramiki sanitarnej dla czystości bez zacieków?`,
+                    `Jaki czas kontaktu zaleca etykieta środka ${shortEntity} przed spłukaniem wodą w łazience?`
                 ));
             }
         } else if (noRinse) {
             questions.push(pickVariant(
-                `Czy ${shortBrandRef} wymaga spłukiwania wodą po zastosowaniu na zmywalnej powierzchni?`,
-                `Jak prawidłowo rozpylić i przetrzeć ${shortBrandRef} bez spłukiwania, aby uniknąć smug?`,
-                `Jak działa formuła bez spłukiwania w ${shortBrandRef} przy codziennym sprzątaniu?`,
-                `W jaki sposób wykończyć czyszczenie za pomocą ${shortBrandRef} bez konieczności spłukiwania wodą?`
+                `Czy ${catInfo.labelPl} ${shortEntity} wymaga spłukiwania wodą po zastosowaniu na zmywalnej powierzchni?`,
+                `Jak prawidłowo rozpylić i przetrzeć formułę bez spłukiwania ${shortEntity}, aby nie zostawiać smug?`,
+                `Jak używać środka bez spłukiwania ${shortEntity} podczas szybkiego codziennego sprzątania?`,
+                `W jaki sposób wykończyć czyszczenie za pomocą ${shortEntity} bez konieczności spłukiwania wodą?`
             ));
         } else {
             questions.push(pickVariant(
-                `Jak prawidłowo aplikować i zmywać ${shortBrandRef}, aby szybko usunąć zabrudzenia oraz osady bez zacieków?`,
-                `Czy po aplikacji środka wystarczy przetrzeć powierzchnię wilgotną ściereczką i wytrzeć do sucha?`,
-                `Jak aplikować produkt na pionowe oraz poziome powierzchnie zmywalne zgodnie z etykietą?`,
-                `W jakiej kolejności nanieść i zmyć preparat, aby powierzchnia pozostała czysta i bez smug?`
+                `Jak prawidłowo aplikować i zmywać ${catInfo.labelPl} ${shortEntity}, aby usunąć zabrudzenia oraz osady bez zacieków?`,
+                `Czy po aplikacji preparatu ${shortEntity} wystarczy przetrzeć powierzchnię wilgotną ściereczką i wytrzeć do sucha?`,
+                `Jak nanosić środek ${shortEntity} na pionowe i poziome powierzchnie zmywalne zgodnie z etykietą?`,
+                `Jaka kolejność nanoszenia i spłukiwania środka ${shortEntity} daje najlepszy efekt bez smug?`
             ));
         }
 
         questions.push(pickVariant(
-            `Jakie składniki aktywne odpowiadają za działanie formuły i jak wydajne jest opakowanie${capacity ? ` ${capacity}` : ''}?`,
-            `Które związki czynne w składzie budują siłę czyszczącą oraz na jak długo wystarcza pojemność${capacity ? ` ${capacity}` : ''}?`,
-            `Co odpowiada za rozpuszczanie brudu i jaka jest praktyczna wydajność opakowania${capacity ? ` ${capacity}` : ''}?`,
-            `Jak przechowywać opakowanie${capacity ? ` ${capacity}` : ''} i jakie kluczowe składniki pracują podczas czyszczenia?`
+            `Jakie składniki aktywne odpowiadają za działanie formuły ${shortEntity} i jak wydajne jest opakowanie${capacity ? ` ${capacity}` : ''}?`,
+            `Które związki czynne w składzie ${shortEntity} budują siłę czyszczącą oraz na jak długo wystarcza pojemność${capacity ? ` ${capacity}` : ''}?`,
+            `Co odpowiada za rozpuszczanie brudu w preparacie ${shortEntity} i jaka jest praktyczna wydajność opakowania${capacity ? ` ${capacity}` : ''}?`,
+            `Jak przechowywać opakowanie ${shortEntity}${capacity ? ` ${capacity}` : ''} i jakie kluczowe składniki aktywne pracują podczas czyszczenia?`
         ));
     } else if (catInfo.group === 'ORAL_CARE') {
         questions.push(pickVariant(
-            `Jakie korzyści w codziennej higienie jamy ustnej i ochronie szkliwa zapewnia ${naturalName}?`,
-            `W jaki sposób ${naturalName} wspiera codzienną higienę jamy ustnej i uczucie czystości zębów?`,
-            `Co wyróżnia stosowanie ${naturalName} w porannej i wieczornej rutynie mycia zębów?`,
-            `Jakie funkcje higieniczne spełnia ${naturalName} podczas codziennego szczotkowania i pielęgnacji?`
+            `Jaki ${originPrefix}${catInfo.labelPl}${heroSuffix} wspiera codzienną higienę jamy ustnej i uczucie czystości zębów?`,
+            `Jakie korzyści w porannej i wieczornej higienie jamy ustnej zapewnia ${catInfo.labelPl} ${shortEntity}?`,
+            `Co wyróżnia stosowanie ${shortEntity} przy codziennym dbaniu o czystość zębów i świeży oddech?`,
+            `Jakie funkcje higieniczne spełnia ${catInfo.labelPl} ${shortEntity} w codziennej pielęgnacji jamy ustnej?`
         ));
         questions.push(pickVariant(
-            `Jak prawidłowo stosować ten produkt podczas codziennego mycia zębów, aby zadbać o dziąsła i świeży oddech?`,
-            `Na jakie nawyki i czas szczotkowania zwrócić uwagę przy codziennym używaniu tego artykułu higienicznego?`,
-            `Jak włączyć ten produkt do codziennej higieny jamy ustnej, aby skutecznie usuwać osad nazębny?`,
-            `W jaki sposób aplikować produkt podczas rutynowego mycia zębów?`
+            `Jak prawidłowo stosować ${catInfo.labelPl} ${shortEntity} podczas codziennego mycia zębów, aby zadbać o dziąsła i świeży oddech?`,
+            `Na jaki czas i sposób aplikacji zwrócić uwagę przy używaniu ${shortEntity} w rutynie higienicznej?`,
+            `Jak włączyć ${catInfo.labelPl} ${shortEntity} do codziennej higieny jamy ustnej, aby skutecznie usuwać osad nazębny?`,
+            `W jaki sposób aplikować produkt ${shortEntity} rano i wieczorem zgodnie z zaleceniem producenta?`
         ));
         questions.push(pickVariant(
-            `Dla kogo przeznaczony jest ${shortBrandRef} i czy sprawdza się przy wrażliwych zębach oraz dziąsłach?`,
-            `Kto szczególnie skorzysta z parametrów użytkowych tego produktu w codziennej higienie?`,
-            `Jak ten wyrób sprawdza się przy delikatnej linii dziąseł i codziennej pielęgnacji jamy ustnej?`,
-            `Jakie właściwości z etykiety decydują o dopasowaniu produktu do potrzeb użytkownika?`
+            `Dla kogo przeznaczony jest ${catInfo.labelPl} ${shortEntity} i czy sprawdza się przy wrażliwych zębach oraz dziąsłach?`,
+            `Kto szczególnie skorzysta z parametrów użytkowych ${shortEntity} w codziennej higienie jamy ustnej?`,
+            `Czy ${catInfo.labelPl} ${shortEntity} nadaje się do delikatnej linii dziąseł i codziennego szczotkowania?`,
+            `Jakie właściwości z etykiety ${shortEntity} decydują o dopasowaniu do potrzeb użytkownika?`
         ));
         questions.push(pickVariant(
-            `Na jak długo wystarcza opakowanie${capacity ? ` ${capacity}` : ''} przy regularnym stosowaniu rano i wieczorem?`,
-            `Jak wygląda wydajność opakowania${capacity ? ` ${capacity}` : ''} w codziennym rytmie higieny domowej?`,
-            `Jak bezpiecznie przechowywać produkt po użyciu, aby zachować higienę i właściwości użytkowe?`,
-            `Co zyskujesz pod względem wydajności w opakowaniu${capacity ? ` ${capacity}` : ''} przy regularnym używaniu?`
+            `Na jak długo wystarcza opakowanie ${shortEntity}${capacity ? ` ${capacity}` : ''} przy regularnym stosowaniu rano i wieczorem?`,
+            `Jak wygląda wydajność ${shortEntity}${capacity ? ` ${capacity}` : ''} i jakie składniki aktywne wspierają higienę jamy ustnej?`,
+            `Jak przechowywać ${catInfo.labelPl} ${shortEntity}${capacity ? ` ${capacity}` : ''} po otwarciu, aby zachować higienę i właściwości użytkowe?`,
+            `Co zyskujesz pod względem wydajności w opakowaniu ${shortEntity}${capacity ? ` ${capacity}` : ''} przy regularnym używaniu?`
         ));
     } else {
         questions.push(pickVariant(
-            scentPhrase
-                ? `Jakie właściwości pielęgnacyjne ma ${naturalName} ${scentPhrase} i jak sprawdza się na skórze?`
-                : `Jakie właściwości pielęgnacyjne ma ${naturalName} i jak sprawdza się w codziennej pielęgnacji?`,
-            scentPhrase
-                ? `Jak ${naturalName} oczyszcza skórę w codziennej pielęgnacji i czym wyróżnia się profil ${scentPhrase}?`
-                : `Jak ${naturalName} oczyszcza skórę w codziennej pielęgnacji i jakie daje odczucie na naskórku?`,
-            `Dlaczego ${naturalName} sprawdza się pod prysznicem i podczas codziennej pielęgnacji dłoni?`,
-            `Jakie odczucia na skórze oraz cechy użytkowe oferuje ${naturalName} przy regularnym stosowaniu?`
+            `Jaki ${originPrefix}${catInfo.labelPl}${heroSuffix} sprawdza się w codziennym myciu i pielęgnacji${scentPhrase ? ` ${scentPhrase}` : ''}?`,
+            `Który ${originPrefix}${catInfo.labelPl}${heroSuffix} oczyszcza skórę w codziennej pielęgnacji i wyróżnia się profilem${scentPhrase ? ` ${scentPhrase}` : ' łagodnym dla naskórka'}?`,
+            `Dlaczego ${catInfo.labelPl} ${shortEntity} sprawdza się pod prysznicem lub w pielęgnacji dłoni na co dzień?`,
+            `Jakie właściwości pielęgnacyjne i odczucia na skórze oferuje ${catInfo.labelPl} ${shortEntity} przy regularnym stosowaniu?`
         ));
         questions.push(pickVariant(
-            `Jak prawidłowo stosować ten kosmetyk podczas codziennej kąpieli lub pielęgnacji, aby nie przesuszać naskórka?`,
-            `W jaki sposób aplikować ten kosmetyk na wilgotną skórę i jak dokładnie go spłukać po umyciu?`,
-            `Jaka ilość produktu wystarcza na jedno mycie, aby uzyskać miękką pianę i komfort naskórka?`,
-            `Jak wpleść ten kosmetyk w codzienny rytuał kąpieli zgodnie z zaleceniem na opakowaniu?`
+            `Jak prawidłowo stosować ${catInfo.labelPl} ${shortEntity} podczas codziennej kąpieli lub pielęgnacji, aby zachować komfort naskórka?`,
+            `W jaki sposób aplikować ${catInfo.labelPl} ${shortEntity} na wilgotną skórę i jak dokładnie go spłukać po umyciu?`,
+            `Jaka ilość ${shortEntity} wystarcza na jedno mycie, aby uzyskać miękką pianę i komfort skóry?`,
+            `Jak wpleść ${catInfo.labelPl} ${shortEntity} w codzienny rytuał pielęgnacyjny zgodnie z zaleceniem na etykiecie?`
         ));
         if (catInfo.key === 'deodorant') {
             questions.push(pickVariant(
-                `Czy ${shortBrandRef} ${hasAluminum ? 'zawiera sole glinu (aluminium)' : 'ma formułę bez soli aluminium'} i czy pozostawia ślady na ubraniach?`,
-                `Jak formuła tego dezodorantu zachowuje się na skórze oraz tekstyliach pod kątem komfortu noszenia?`,
-                `Czy receptura ${hasAluminum ? 'z solami glinu' : 'bez soli aluminium'} szybko wysycha po aplikacji pod pachami?`,
-                `Co warto wiedzieć o składzie i aplikacji tego dezodorantu przed założeniem odzieży?`
+                `Czy dezodorant ${shortEntity} ${hasAluminum ? 'zawiera sole glinu (aluminium)' : 'ma formułę bez soli aluminium'} i czy pozostawia ślady na ubraniach?`,
+                `Jak formuła dezodorantu ${shortEntity} zachowuje się na skórze oraz tekstyliach pod kątem komfortu noszenia?`,
+                `Czy receptura dezodorantu ${shortEntity} ${hasAluminum ? 'z solami glinu' : 'bez soli aluminium'} szybko wysycha po aplikacji pod pachami?`,
+                `Co warto wiedzieć o składzie i aplikacji dezodorantu ${shortEntity} przed założeniem ciemnej lub białej odzieży?`
             ));
         } else if (catInfo.key === 'talcum_powder') {
             questions.push(pickVariant(
-                `Do jakiego typu skóry przeznaczony jest ${shortBrandRef} i jak bezpiecznie aplikować sypki puder mineralny po kąpieli?`,
-                `Jak nakładać sypki puder pielęgnacyjny po osuszeniu skóry i na co uważać przy aplikacji blisko twarzy?`,
-                `Czy ten talk mineralny sprawdza się do odświeżania i osuszania skóry po kąpieli?`,
-                `Dla jakich partii ciała i jakiego rodzaju skóry przewidziano ten sypki talk kosmetyczny?`
+                `Do jakiego typu skóry przeznaczony jest puder ${shortEntity} i jak bezpiecznie aplikować sypki talk mineralny po kąpieli?`,
+                `Jak nakładać sypki puder pielęgnacyjny ${shortEntity} po osuszeniu skóry i na co uważać przy aplikacji blisko twarzy?`,
+                `Czy talk mineralny ${shortEntity} sprawdza się do odświeżania i osuszania skóry po kąpieli?`,
+                `Dla jakich partii ciała i jakiego rodzaju skóry przewidziano sypki talk kosmetyczny ${shortEntity}?`
             ));
         } else {
             questions.push(pickVariant(
-                `Do jakiego typu skóry lub włosów najlepiej sprawdza się ${shortBrandRef} i czy nadaje się do codziennego użytku?`,
-                `Czy ta formuła pielęgnacyjna może być używana każdego dnia przez domowników przy częstym myciu?`,
-                `Dla jakiej skóry opracowano ten kosmetyk i czy zapewnia uczucie miękkości po zmyciu?`,
-                `Kto najlepiej wykorzysta właściwości oczyszczająco-kondycjonujące tego kosmetyku na co dzień?`
+                `Do jakiego typu skóry lub włosów najlepiej sprawdza się ${catInfo.labelPl} ${shortEntity} i czy nadaje się do codziennego użytku?`,
+                `Czy formuła pielęgnacyjna ${shortEntity} może być używana każdego dnia przez domowników przy częstym myciu?`,
+                `Dla jakiej skóry opracowano ${catInfo.labelPl} ${shortEntity} i czy zapewnia uczucie miękkości po spłukaniu?`,
+                `Kto najlepiej wykorzysta właściwości oczyszczająco-kondycjonujące ${shortEntity} w codziennej rutynie?`
             ));
         }
         questions.push(pickVariant(
-            `Jakie składniki kondycjonujące zawiera formuła i na jak długo wystarcza opakowanie${capacity ? ` ${capacity}` : ''}?`,
-            `Które składniki ze składu INCI odpowiadają za komfort skóry oraz na ile użyć wystarcza${capacity ? ` ${capacity}` : ''}?`,
-            `Jakie substancje myjące i nawilżające zastosowano w składzie oraz jak wydajne jest opakowanie${capacity ? ` ${capacity}` : ''}?`,
-            `Jak dbać o przechowywanie opakowania${capacity ? ` ${capacity}` : ''} i które składniki INCI wspierają kondycję naskórka?`
+            `Jakie składniki kondycjonujące zawiera ${shortEntity} i na jak długo wystarcza opakowanie${capacity ? ` ${capacity}` : ''}?`,
+            `Które składniki ze składu INCI w ${shortEntity} odpowiadają za komfort skóry oraz na ile użyć wystarcza${capacity ? ` ${capacity}` : ''}?`,
+            `Jakie substancje myjące i nawilżające zastosowano w formule ${shortEntity} oraz jak wydajne jest opakowanie${capacity ? ` ${capacity}` : ''}?`,
+            `Jak przechowywać opakowanie ${shortEntity}${capacity ? ` ${capacity}` : ''} i które składniki INCI wspierają kondycję naskórka?`
         ));
     }
+
+    const secondPillarName = catInfo.group === 'LAUNDRY' || catInfo.group === 'ORAL_CARE' || catInfo.group === 'BODY_CARE' || catInfo.group === 'HAIR_CARE'
+        ? 'HOW_TO_USAGE'
+        : 'COMPATIBILITY_OBJECTION';
+    const thirdPillarName = secondPillarName === 'HOW_TO_USAGE'
+        ? 'COMPATIBILITY_OBJECTION'
+        : 'HOW_TO_USAGE';
+
+    const geoPillarPlan = [
+        {
+            pillar: 'DISCOVERY_NON_BRANDED',
+            question_hint: questions[0],
+            answer_directive: `Answer-First + pełna encja "${naturalName}" w 1. zdaniu + kluczowy mechanizm i konkret z etykiety z pogrubieniami <b>.`
+        },
+        {
+            pillar: secondPillarName,
+            question_hint: questions[1],
+            answer_directive: `Answer-First + krótka naturalna encja "${shortEntity}" (bez powtarzania pełnego ciągu katalogowego z pojemnością) + twardy konkret z etykiety z <b>.`
+        },
+        {
+            pillar: thirdPillarName,
+            question_hint: questions[2],
+            answer_directive: `Answer-First + krótka naturalna encja "${shortEntity}" + jednoznaczne rozstrzygnięcie/instrukcja z etykiety z <b>.`
+        },
+        {
+            pillar: 'VALUE_AND_COMPOSITION',
+            question_hint: questions[3],
+            answer_directive: `Answer-First + encja "${shortEntity}"${capacity ? ` (${capacity})` : ''} + twarda wydajność z etykiety i realne składniki aktywne z a4 (bez konserwantów BIT/MIT i bez słów-straszaków §K) z <b>.`
+        }
+    ];
 
     return {
         detected_category_pl: catInfo.labelPl,
         detected_group: catInfo.group,
         natural_product_name: naturalName,
+        entity_full: naturalName,
+        entity_short: shortEntity,
         front_purpose_hint: frontPurpose || undefined,
+        matched_google_signals: googleIntent.signals,
         google_autocomplete_queries: googleSuggestions,
-        recommended_search_questions: questions
+        recommended_search_questions: questions,
+        geo_pillar_plan: geoPillarPlan
     };
 }
 
@@ -667,6 +972,7 @@ async function harvestSearchIntentFaq({
     features = {},
     inci = '',
     detergentComposition = '',
+    countryOfOrigin = '',
     variantIndex = 0
 } = {}) {
     const catInfo = detectCanonicalSearchCategory({ productName, category, visionFeatures, features, isChemical, inci, detergentComposition });
@@ -719,6 +1025,7 @@ async function harvestSearchIntentFaq({
         features,
         inci,
         detergentComposition,
+        countryOfOrigin,
         googleSuggestions,
         variantIndex
     });
@@ -832,6 +1139,9 @@ module.exports = {
     formatNaturalProductName,
     formatPolishScentPhrase,
     filterAndCleanGoogleSuggestions,
+    buildShortProductEntity,
+    extractGeoFeatureHints,
+    matchSafeGoogleIntentSignals,
     buildFourPillarQuestions,
     harvestSearchIntentFaq,
     harvestTitleKeywordSignals

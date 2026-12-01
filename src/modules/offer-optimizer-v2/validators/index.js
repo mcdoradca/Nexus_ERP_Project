@@ -382,17 +382,11 @@ function normalize_aeo_faq_labels(html) {
     return res;
 }
 
-function aeo_faq_check(html) {
+function extractAeoFaqPairs(html) {
     if (!html || typeof html !== 'string' || html.trim() === '') {
-        return { valid: false, errors: ['Empty section 2'], pairs: 0 };
+        return { sequence: [], questions: [], answers: [], pairs: [] };
     }
-    const errors = [];
-    const stripTags = (s) => s.replace(/<\/?[a-zA-Z][^>]*>/g, '').replace(/&nbsp;/g, ' ').trim();
-
-    if (/<(strong|b)>\s*(?:Problem|Rozwiązanie|Answer)\s*:?\s*<\/\1>/i.test(html)) {
-        errors.push('Forbidden label (Problem/Rozwiązanie/Answer)');
-    }
-
+    const stripTags = (s) => String(s || '').replace(/<\/?[a-zA-Z][^>]*>/g, '').replace(/&nbsp;/g, ' ').trim();
     const sequence = [];
     const itemRegex = /<(li|p)\b[^>]*>([\s\S]*?)<\/\1>/gi;
     let match;
@@ -400,17 +394,42 @@ function aeo_faq_check(html) {
         const inner = match[2].replace(/<!--[\s\S]*?-->/g, '').trim();
         const q = inner.match(/^❓\s*<(strong|b)>Pytanie:<\/\1>\s*([\s\S]*)$/);
         if (q) {
-            sequence.push({ type: 'Q', text: stripTags(q[2]) });
+            sequence.push({ type: 'Q', text: stripTags(q[2]), rawBodyHtml: String(q[2] || '').trim() });
             continue;
         }
         const a = inner.match(/^✔️\s*<(strong|b)>Odpowiedź:<\/\1>\s*([\s\S]*)$/);
         if (a) {
-            sequence.push({ type: 'A', text: stripTags(a[2]) });
+            sequence.push({ type: 'A', text: stripTags(a[2]), rawBodyHtml: String(a[2] || '').trim() });
         }
     }
-
     const questions = sequence.filter(s => s.type === 'Q');
     const answers = sequence.filter(s => s.type === 'A');
+    const pairs = [];
+    for (let i = 0; i + 1 < sequence.length; i++) {
+        if (sequence[i].type === 'Q' && sequence[i + 1].type === 'A') {
+            pairs.push({
+                questionText: sequence[i].text,
+                questionHtml: sequence[i].rawBodyHtml,
+                answerText: sequence[i + 1].text,
+                answerHtml: sequence[i + 1].rawBodyHtml
+            });
+            i++;
+        }
+    }
+    return { sequence, questions, answers, pairs };
+}
+
+function aeo_faq_check(html) {
+    if (!html || typeof html !== 'string' || html.trim() === '') {
+        return { valid: false, errors: ['Empty section 2'], pairs: 0 };
+    }
+    const errors = [];
+
+    if (/<(strong|b)>\s*(?:Problem|Rozwiązanie|Answer)\s*:?\s*<\/\1>/i.test(html)) {
+        errors.push('Forbidden label (Problem/Rozwiązanie/Answer)');
+    }
+
+    const { sequence, questions, answers } = extractAeoFaqPairs(html);
 
     if (questions.length === 0) errors.push('No ❓ Pytanie: items');
     if (questions.length !== answers.length) {
@@ -431,6 +450,137 @@ function aeo_faq_check(html) {
     });
 
     return { valid: errors.length === 0, errors, pairs: Math.min(questions.length, answers.length) };
+}
+
+/**
+ * Walidator jakości GEO/AEO Sekcji 2 pod wyszukiwarki AI (Google AI Overviews, ChatGPT Search, Perplexity, Allegro AI).
+ * Weryfikuje samodzielną cytowalność encji (bez keyword stuffingu), brak sierocych pytań, obecność Discovery oraz pogrubienia <b>.
+ */
+function validate_section2_geo_quality(html, context = {}) {
+    const { pairs } = extractAeoFaqPairs(html);
+    if (!html || typeof html !== 'string' || !html.trim() || pairs.length === 0) {
+        return {
+            valid: false,
+            warnings: ['[Sekcja 2 GEO/AEO] Brak poprawnych par Q&A w Sekcji 2.'],
+            metrics: { pairCount: 0, answersWithEntity: 0, answersWithBold: 0, orphanQuestions: 0 }
+        };
+    }
+
+    const warnings = [];
+    const categoryNounInQuestionRe = /(?<![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ])(?:płyn[a-ząćęłńóśźż]*|prosz[ekuaąę][a-ząćęłńóśźż]*|żel[a-ząćęłńóśźż]*|szampon[a-ząćęłńóśźż]*|myd[łl][a-ząćęłńóśźż]*|mleczk[a-ząćęłńóśźż]*|krem[a-ząćęłńóśźż]*|odkamieniacz[a-ząćęłńóśźż]*|odtłuszczacz[a-ząćęłńóśźż]*|odplamiacz[a-ząćęłńóśźż]*|środ[ekkaąę][a-ząćęłńóśźż]*|preparat[a-ząćęłńóśźż]*|koncentrat[a-ząćęłńóśźż]*|balsam[a-ząćęłńóśźż]*|past[a-ząćęłńóśźż]*|kapsuł[a-ząćęłńóśźż]*|dezodorant[a-ząćęłńóśźż]*|talk[a-ząćęłńóśźż]*|szczoteczk[a-ząćęłńóśźż]*)(?![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ])/i;
+
+    const rawBrand = String(context.brand || '').trim();
+    let entityToken = rawBrand;
+    if (!entityToken && context.productName) {
+        const genericWords = new Set(['płyn', 'żel', 'proszek', 'mleczko', 'mydło', 'środek', 'preparat', 'do', 'prania', 'płukania', 'czyszczenia', 'mycia', 'w', 'z', 'o']);
+        const words = String(context.productName).trim().split(/\s+/).filter(w => w.length >= 2 && !genericWords.has(w.toLowerCase()) && !/^\d/.test(w));
+        entityToken = words[0] || '';
+    }
+    const escapedEntity = entityToken ? entityToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+    const entityRe = escapedEntity
+        ? new RegExp(`(?<![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9])${escapedEntity}(?![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9])`, 'i')
+        : null;
+    const capSource = String(context.capacity || context.productName || '').trim();
+    const capMatch = capSource.match(/(\d+(?:[.,]\d+)?)\s*(ml|l|g|kg)\b/i);
+    let packageCapacityRe = null;
+    if (capMatch) {
+        const numEsc = capMatch[1].replace(/[.,]/g, '[.,]');
+        const unitEsc = capMatch[2].toLowerCase();
+        packageCapacityRe = new RegExp(`\\b${numEsc}\\s*${unitEsc}\\b`, 'i');
+    }
+
+    let orphanQuestions = 0;
+    let spoilerQuestions = 0;
+    let answersWithEntity = 0;
+    let answersWithBrandAndCapacity = 0;
+    const repeatedCapCounts = new Map();
+    let answersWithBold = 0;
+    let hasDiscoveryQuestion = false;
+
+    for (let i = 0; i < pairs.length; i++) {
+        const qText = pairs[i].questionText;
+        const aText = pairs[i].answerText;
+        const aHtml = pairs[i].answerHtml;
+
+        const hasBrandInQ = entityRe ? entityRe.test(qText) : false;
+        const isGenericProductPronounQ = /^(?:czy|jak|w\s+jaki\s+sposób|do\s+czego|dla\s+kogo|na\s+co)\s+(?:ten\s+)?produkt\b/i.test(qText);
+        const isContextlessPackagingQ = /^na\s+ile\s+(?:pra[ńn]|płuka[ńn]|cykli|użyć)\s+wystarcza\s+(?:jedno\s+)?(?:opakowanie|butelka)\b/i.test(qText)
+            && !hasBrandInQ
+            && !categoryNounInQuestionRe.test(qText);
+        const isGenericHowToQ = /^(?:w\s+jaki\s+sposób|jak)\s+(?:prawidłowo\s+)?(?:dozować|stosować|używać)\s+(?:płyn|żel|proszek|preparat|produkt|kosmetyk|detergent|środek)(?:\s+(?:podczas\s+prania\s+automatycznego|w\s+domu))?\s*\?$/i.test(qText);
+
+        if (isGenericProductPronounQ || isContextlessPackagingQ || isGenericHowToQ) {
+            orphanQuestions++;
+            warnings.push(`[Sekcja 2 GEO/AEO] Sieroce/bezkontekstowe pytanie #${i + 1}: "${qText}" — zastąp je konkretnym pytaniem zawierającym kategorię, cechę produktu lub krótką markę.`);
+        }
+
+        if (/^na\s+ile\b[^?]*\(\s*\d+\s*(?:pra[ńn]|płuka[ńn]|cykl[iaów]*|użyć|myć)\s*\)/i.test(qText)) {
+            spoilerQuestions++;
+            warnings.push(`[Sekcja 2 GEO/AEO] Pytanie #${i + 1} zdradza wynik liczbowy w nawiasie ("${qText}") — przenieś dokładną liczbę wyłącznie do odpowiedzi.`);
+        }
+
+        if (/^(?:jaki|jaka|jakie|który|która|które|czym|dlaczego\s+warto|co\s+sprawdza|co\s+wybrać|co\s+najlepiej|co\s+sprawia)\b/i.test(qText)) {
+            hasDiscoveryQuestion = true;
+        }
+
+        if (entityRe && entityRe.test(aText)) {
+            answersWithEntity++;
+            if (packageCapacityRe) {
+                if (packageCapacityRe.test(aText)) {
+                    answersWithBrandAndCapacity++;
+                }
+            } else {
+                const capsInAnswer = aText.match(/\b\d+(?:[.,]\d+)?\s*(?:ml|l|g|kg)\b/gi) || [];
+                const uniqCaps = new Set(capsInAnswer.map(c => c.toLowerCase().replace(/\s+/g, ' ')));
+                for (const c of uniqCaps) {
+                    repeatedCapCounts.set(c, (repeatedCapCounts.get(c) || 0) + 1);
+                }
+            }
+        }
+
+        if (/<(?:b|strong)\b[^>]*>[^<]+<\/(?:b|strong)>/i.test(aHtml)) {
+            answersWithBold++;
+        }
+    }
+
+    if (!packageCapacityRe && repeatedCapCounts.size > 0) {
+        answersWithBrandAndCapacity = Math.max(...repeatedCapCounts.values());
+    }
+
+    if (entityRe && pairs.length > 0) {
+        if (!entityRe.test(pairs[0].answerText)) {
+            warnings.push(`[Sekcja 2 GEO/AEO] Odpowiedź 1 nie wymienia nazwy marki/produktu ("${entityToken}") — fragment wycięty przez wyszukiwarkę AI traci cytowalność (wymagane Answer-First + Entity-First).`);
+        }
+        const minEntityAnswers = pairs.length >= 3 ? Math.ceil(pairs.length * 0.75) : pairs.length;
+        if (answersWithEntity < minEntityAnswers) {
+            warnings.push(`[Sekcja 2 GEO/AEO] Tylko ${answersWithEntity}/${pairs.length} odpowiedzi w Sekcji 2 zawiera nazwę marki ("${entityToken}") — każda odpowiedź powinna działać samodzielnie przy cytowaniu przez AI (pełna nazwa w Odpowiedzi 1, krótka naturalna nazwa marki/linii w Odpowiedziach 2–4).`);
+        }
+        if (pairs.length >= 3 && answersWithBrandAndCapacity >= 3) {
+            warnings.push(`[Sekcja 2 GEO/AEO] Nadmierne powtarzanie pełnej nazwy produktu z pojemnością w ${answersWithBrandAndCapacity} odpowiedziach (ryzyko Keyword Stuffingu Allegro) — pojemność podaj w Parze 1 (i opcjonalnie Parze 4), a w pozostałych stosuj krótką naturalną nazwę marki/linii.`);
+        }
+    }
+
+    if (pairs.length >= 3 && !hasDiscoveryQuestion) {
+        warnings.push('[Sekcja 2 GEO/AEO] Brak pytania typu AI Shopping Discovery (np. "Jaki [kategoria + wyróżnik] skutecznie...") — wszystkie pytania zakładają, że kupujący już zna konkretny produkt.');
+    }
+
+    if (answersWithBold === 0 || (pairs.length >= 3 && answersWithBold < Math.ceil(pairs.length / 2))) {
+        warnings.push(`[Sekcja 2 GEO/AEO] Odpowiedzi FAQ zawierają zbyt mało pogrubień <b> (${answersWithBold}/${pairs.length}) dla kluczowych faktów, dawek i encji produktu.`);
+    }
+
+    return {
+        valid: warnings.length === 0,
+        warnings,
+        metrics: {
+            pairCount: pairs.length,
+            answersWithEntity,
+            answersWithBrandAndCapacity,
+            answersWithBold,
+            orphanQuestions,
+            spoilerQuestions,
+            hasDiscoveryQuestion
+        }
+    };
 }
 
 function validate_section5_compliance(html, options = {}) {
@@ -1200,6 +1350,7 @@ module.exports = {
     validate_eu_responsible_person,
     normalize_aeo_faq_labels,
     aeo_faq_check,
+    validate_section2_geo_quality,
     hasBannedLilial,
     validate_section5_compliance,
     validate_section6_compliance,

@@ -7,7 +7,7 @@ const { FORBIDDEN_SOURCES, DATA_SOURCE_MODE } = require('./config/nodes.config')
 const baselinkerExtract = require('./baselinker.extract.js');
 const { normalizeIngredientName, normalizeInciToLegalEnglish, stripRawInciFooterFromSection3, stripMarketingScareAndFillerBulletsFromSection3 } = require('./normalization.js');
 const ragService = require('./knowledge.rag.service.js');
-const { validate_html_whitelist, scan_medical_claims_lexical, scan_biocidal_claims_lexical, scan_stopwords, scan_allegro_implicit_risks, emoji_structure_check, normalize_aeo_faq_labels, aeo_faq_check, validate_section5_compliance, validate_section6_compliance, validate_section3_ingredients_closed_world, validate_domain_and_chemical_logic, validate_section1_above_the_fold } = require('./validators');
+const { validate_html_whitelist, scan_medical_claims_lexical, scan_biocidal_claims_lexical, scan_stopwords, scan_allegro_implicit_risks, emoji_structure_check, normalize_aeo_faq_labels, aeo_faq_check, validate_section2_geo_quality, validate_section5_compliance, validate_section6_compliance, validate_section3_ingredients_closed_world, validate_domain_and_chemical_logic, validate_section1_above_the_fold } = require('./validators');
 const prisma = require('../../core/prisma');
 const visionExtractorService = require('./vision-extractor.service');
 const brandResponsibleService = require('./brand.responsible.service');
@@ -697,6 +697,15 @@ const computeComplianceAuditForSections = (sectionsObj = {}, ctx = {}) => {
         ? validate_section1_above_the_fold(sectionsObj.section_1_html)
         : { valid: true, warnings: [], leadLength: 0, bulletCount: 0 };
 
+    const s2GeoCheck = sectionsObj?.section_2_html
+        ? validate_section2_geo_quality(sectionsObj.section_2_html, {
+            brand: ctx.brand,
+            productName: ctx.canonicalProductName || ctx.productName,
+            capacity: ctx.capacity,
+            yield: ctx.yield
+        })
+        : { valid: true, warnings: [], metrics: { pairCount: 0, answersWithEntity: 0, answersWithBold: 0, orphanQuestions: 0 } };
+
     const s5Check = validate_section5_compliance(sectionsObj?.section_5_html, {
         is_medical_device: ctx.isMedicalDevice,
         product_name: ctx.canonicalProductName || ctx.productName,
@@ -738,7 +747,9 @@ const computeComplianceAuditForSections = (sectionsObj = {}, ctx = {}) => {
         ...structuralErrors
     ];
 
-    const uxWarnings = Array.isArray(s1AboveFoldCheck?.warnings) ? s1AboveFoldCheck.warnings : [];
+    const s1Warnings = Array.isArray(s1AboveFoldCheck?.warnings) ? s1AboveFoldCheck.warnings : [];
+    const s2GeoWarnings = Array.isArray(s2GeoCheck?.warnings) ? s2GeoCheck.warnings : [];
+    const uxWarnings = [...s1Warnings, ...s2GeoWarnings];
 
     let preAuditReport = '';
     if (detectedBiocidal.length > 0) {
@@ -756,8 +767,11 @@ const computeComplianceAuditForSections = (sectionsObj = {}, ctx = {}) => {
     if (complianceIssues.length > 0) {
         preAuditReport += `WYKRYTO NIEZGODNOŚCI PRAWNE I FORMALNE: ${complianceIssues.join(' | ')}. BEZWZGLĘDNY OBOWIĄZEK SAMONAPRAWY PATCHEM W patches.\n`;
     }
-    if (uxWarnings.length > 0) {
-        preAuditReport += `UWAGI UX ABOVE-THE-FOLD (Allegro 2026): ${uxWarnings.join(' | ')}.\n`;
+    if (s1Warnings.length > 0) {
+        preAuditReport += `UWAGI UX ABOVE-THE-FOLD (Allegro 2026): ${s1Warnings.join(' | ')}.\n`;
+    }
+    if (s2GeoWarnings.length > 0) {
+        preAuditReport += `UWAGI GEO/AEO SEKCJA 2 (Wyszukiwarki AI): ${s2GeoWarnings.join(' | ')}.\n`;
     }
     if (!preAuditReport) {
         preAuditReport = 'Automated checks passed.';
@@ -771,6 +785,7 @@ const computeComplianceAuditForSections = (sectionsObj = {}, ctx = {}) => {
         structuralErrors,
         allSixPresent,
         s1AboveFoldCheck,
+        s2GeoCheck,
         s5Check,
         s6Check,
         s3Check,
@@ -3286,6 +3301,7 @@ class Orchestrator {
                     features: product?.text_fields?.features || {},
                     inci: this.state.extracted_data.inci?.value,
                     detergentComposition: this.state.extracted_data.detergent_composition?.value,
+                    countryOfOrigin: this.state.a1_result?.country_of_origin?.value || this.state.a1_result?.country_of_origin || product?.text_fields?.features?.['Kraj pochodzenia'] || this.state.vision_extracted_features?.['Kraj pochodzenia (Etykieta)'] || '',
                     variantIndex: wsContentProfile.presetIndex || 0
                 });
                 this.state.search_intent_faq_blueprint = searchIntentFaqBlueprint;
