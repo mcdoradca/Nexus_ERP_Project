@@ -431,7 +431,6 @@ export const UnifiedProductPipelineView = ({
                     'Zdjęcie frontu opakowania': compressedBase64
                 }
             }));
-            handleExtractLabels('front', compressedBase64, null);
         });
         e.target.value = '';
     };
@@ -2700,7 +2699,7 @@ export const UnifiedProductPipelineView = ({
                                                                    Wgraj front etykiety
                                                                 </span>
                                                                 <span className="text-[8px] font-bold text-indigo-600 mt-1 leading-tight">
-                                                                   Auto-OCR: Nazwa, Postać, Pojemność
+                                                                   Wgraj zdjęcie, a następnie kliknij Skanuj
                                                                 </span>
                                                              </button>
                                                           )}
