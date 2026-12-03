@@ -469,6 +469,9 @@ export function detectLabelAllegroConflicts(features = {}, allegroSchema = []) {
         const currStr = (currRaw !== undefined && currRaw !== null) ? String(currRaw).trim() : '';
         const hasDict = Array.isArray(param.dictionary) && param.dictionary.length > 0;
 
+        const labelCapSource = String(features['Pojemność / Waga'] || features['Pojemność / Waga (Etykieta)'] || '').trim();
+        const labelWeightSource = String(features['Waga netto (Etykieta)'] || features['Waga netto (Front)'] || '').trim();
+
         if ((normParam === 'liczba pran' || normParam === 'liczba uzyc') && yieldInfo) {
             const targetStr = String(yieldInfo.count);
             const currNumNorm = currStr ? normalizeNumericValueForAllegroParam(currStr, param, { enforceBounds: false }) : { ok: false, value: null };
@@ -489,9 +492,9 @@ export function detectLabelAllegroConflicts(features = {}, allegroSchema = []) {
                         : `${paramName}: brak wartości — z etykiety wynika „${targetStr}” (${yieldInfo.source})`
                 });
             }
-        } else if ((normParam === 'pojemnosc' || normParam === 'pojemnosc opakowania') && features['Pojemność / Waga']) {
-            const labelCapNorm = normalizeNumericValueForAllegroParam(features['Pojemność / Waga'], param, {
-                fallbackSources: String(features['Pojemność / Waga']),
+        } else if ((normParam === 'pojemnosc' || normParam === 'pojemnosc opakowania' || normParam === 'pojemnosc ml' || normParam === 'pojemnosc l') && labelCapSource) {
+            const labelCapNorm = normalizeNumericValueForAllegroParam(labelCapSource, param, {
+                fallbackSources: labelCapSource,
                 enforceBounds: true
             });
             if (labelCapNorm.ok && labelCapNorm.value !== null) {
@@ -502,15 +505,36 @@ export function detectLabelAllegroConflicts(features = {}, allegroSchema = []) {
                         matchedKey,
                         currentValue: currStr,
                         labelValue: labelCapNorm.value,
-                        labelSource: 'Pojemność / Waga',
+                        labelSource: features['Pojemność / Waga'] ? 'Pojemność / Waga' : 'Pojemność / Waga (Etykieta)',
                         kind: currStr ? 'mismatch' : 'missing_from_label',
                         message: currStr
-                            ? `${paramName}: „${currStr}” nie zgadza się z etykietą (${features['Pojemność / Waga']} → ${labelCapNorm.value}${param.unit ? ' ' + param.unit : ''})`
+                            ? `${paramName}: „${currStr}” nie zgadza się z etykietą (${labelCapSource} → ${labelCapNorm.value}${param.unit ? ' ' + param.unit : ''})`
                             : `${paramName}: z etykiety wynika ${labelCapNorm.value}${param.unit ? ' ' + param.unit : ''}`
                     });
                 }
             }
-        } else if (normParam === 'postac') {
+        } else if ((normParam === 'waga' || normParam === 'waga produktu' || normParam === 'waga g' || normParam === 'waga kg') && labelWeightSource) {
+            const labelWeightNorm = normalizeNumericValueForAllegroParam(labelWeightSource, param, {
+                fallbackSources: labelWeightSource,
+                enforceBounds: true
+            });
+            if (labelWeightNorm.ok && labelWeightNorm.value !== null) {
+                const currWeightNorm = currStr ? normalizeNumericValueForAllegroParam(currStr, param, { enforceBounds: false }) : { ok: false, value: null };
+                if (!currWeightNorm.ok || currWeightNorm.value !== labelWeightNorm.value) {
+                    conflicts.push({
+                        paramName,
+                        matchedKey,
+                        currentValue: currStr,
+                        labelValue: labelWeightNorm.value,
+                        labelSource: 'Waga netto (Etykieta)',
+                        kind: currStr ? 'mismatch' : 'missing_from_label',
+                        message: currStr
+                            ? `${paramName}: „${currStr}” nie zgadza się z etykietą (${labelWeightSource} → ${labelWeightNorm.value}${param.unit ? ' ' + param.unit : ''})`
+                            : `${paramName}: z etykiety wynika ${labelWeightNorm.value}${param.unit ? ' ' + param.unit : ''}`
+                    });
+                }
+            }
+        } else if (normParam === 'postac' || normParam === 'rodzaj') {
             const officialLabel = [
                 features['Nazwa produktu (Etykieta Front)'],
                 features['Nazwa produktu (Kontretykieta)'],
@@ -527,9 +551,14 @@ export function detectLabelAllegroConflicts(features = {}, allegroSchema = []) {
                     ? (matchDictExactFrontend(labelFormCand, param.dictionary) ||
                        (labelFormCand === 'płyn' ? matchDictExactFrontend('w płynie', param.dictionary) : null))
                     : labelFormCand;
-                const contradicts = currStr && labelFormCand === 'płyn' && /(?:żel|zel|płyn\s*[/+-]?\s*żel|proszek|kapsuł|tablet)/i.test(currStr);
-                const diffFromLabel = resolvedForm && (!currStr || contradicts || normalizeParamKeyToken(currStr) !== normalizeParamKeyToken(resolvedForm));
-                if (diffFromLabel && resolvedForm && (contradicts || !currStr)) {
+                const labelNorm = normalizeParamKeyToken(labelFormCand);
+                const currNorm = normalizeParamKeyToken(currStr);
+                const contradicts = currStr && (
+                    (labelFormCand === 'płyn' && /(?:żel|zel|płyn\s*[/+-]?\s*żel|proszek|kapsuł|tablet)/i.test(currStr)) ||
+                    (labelNorm === 'pianka' && /\b(?:zel|żel|plyn|płyn|krem|proszek)\b/i.test(currNorm)) ||
+                    (labelNorm === 'zel' && /\b(?:pianka|proszek|plyn|płyn)\b/i.test(currNorm))
+                );
+                if (resolvedForm && (contradicts || !currStr)) {
                     conflicts.push({
                         paramName,
                         matchedKey,
@@ -540,6 +569,107 @@ export function detectLabelAllegroConflicts(features = {}, allegroSchema = []) {
                         message: currStr
                             ? `${paramName}: „${currStr}” jest sprzeczne z etykietą („${resolvedForm}”)`
                             : `${paramName}: z etykiety wynika „${resolvedForm}”`
+                    });
+                }
+            }
+        } else if (normParam === 'marka') {
+            const labelBrand = String(features['Marka (Front)'] || features['Marka (Etykieta)'] || '').trim();
+            if (labelBrand) {
+                const resolvedBrand = hasDict ? matchDictExactFrontend(labelBrand, param.dictionary) : labelBrand;
+                if (resolvedBrand && normalizeParamKeyToken(resolvedBrand) !== normalizeParamKeyToken(currStr)) {
+                    conflicts.push({
+                        paramName,
+                        matchedKey,
+                        currentValue: currStr,
+                        labelValue: resolvedBrand,
+                        labelSource: features['Marka (Front)'] ? 'Marka (Front)' : 'Marka (Etykieta)',
+                        kind: currStr ? 'mismatch' : 'missing_from_label',
+                        message: currStr
+                            ? `${paramName}: „${currStr}” różni się od etykiety („${resolvedBrand}”)`
+                            : `${paramName}: z etykiety wynika „${resolvedBrand}”`
+                    });
+                }
+            }
+        } else if (normParam === 'opakowanie' || normParam === 'opakowanie produktu') {
+            const labelPackRaw = String(features['Opakowanie (Etykieta)'] || features['Opakowanie (Front)'] || '').trim();
+            if (labelPackRaw) {
+                const lowPack = labelPackRaw.toLowerCase();
+                let packCands = [labelPackRaw];
+                if (/puszk|aerozol/i.test(lowPack)) packCands = ['puszka (spray)', 'puszka', 'spray', labelPackRaw];
+                else if (/atomizer/i.test(lowPack)) packCands = ['plastikowa butelka z atomizerem', 'butelka z atomizerem', 'atomizer', labelPackRaw];
+                else if (/pompk/i.test(lowPack)) packCands = ['butelka z pompką', 'plastikowa butelka', labelPackRaw];
+                else if (/butelk/i.test(lowPack)) packCands = ['plastikowa butelka', 'butelka', labelPackRaw];
+                const resolvedPack = hasDict
+                    ? packCands.map(c => matchDictExactFrontend(c, param.dictionary)).find(Boolean)
+                    : packCands[0];
+                if (resolvedPack && normalizeParamKeyToken(resolvedPack) !== normalizeParamKeyToken(currStr)) {
+                    conflicts.push({
+                        paramName,
+                        matchedKey,
+                        currentValue: currStr,
+                        labelValue: resolvedPack,
+                        labelSource: features['Opakowanie (Etykieta)'] ? 'Opakowanie (Etykieta)' : 'Opakowanie (Front)',
+                        kind: currStr ? 'mismatch' : 'missing_from_label',
+                        message: currStr
+                            ? `${paramName}: „${currStr}” różni się od etykiety („${resolvedPack}”)`
+                            : `${paramName}: z etykiety wynika „${resolvedPack}”`
+                    });
+                }
+            }
+        } else if (normParam === 'wielkosc') {
+            let labelSizeCand = String(features['Wielkość / Format (Front)'] || features['Wielkość / Format (Etykieta)'] || '').trim();
+            if (/miniatur|travel\s*size|podr[oó]żn|pocket|sample|pr[oó]bk/i.test(labelSizeCand)) {
+                labelSizeCand = 'Miniaturka';
+            } else if (/pełnowymiar|full\s*size/i.test(labelSizeCand)) {
+                labelSizeCand = 'Produkt pełnowymiarowy';
+            } else if (!labelSizeCand && labelCapSource) {
+                const capM = labelCapSource.replace(',', '.').match(/(\d+(?:\.\d+)?)\s*(ml|l|g|kg)\b/i);
+                if (capM) {
+                    const baseMl = (capM[2].toLowerCase() === 'l' || capM[2].toLowerCase() === 'kg') ? parseFloat(capM[1]) * 1000 : parseFloat(capM[1]);
+                    const catHint = `${features['Postać (Etykieta)'] || ''} ${features['Nazwa'] || ''} ${features['Kategoria'] || ''}`;
+                    const highVol = /(piank|żel|krem)\w*\s+do\s+golenia|szampon|pod\s+prysznic|dezodorant|antyperspirant|prani|płukani/i.test(catHint);
+                    const smallExcl = /(krem\s+do\s+(twarzy|rąk|oczu)|serum|olejek|perfum|aftershave|po\s+goleniu|pasta\s+do\s+zębów)/i.test(catHint);
+                    if (highVol && !smallExcl && baseMl > 0 && baseMl <= 75) {
+                        labelSizeCand = 'Miniaturka';
+                    }
+                }
+            }
+            if (labelSizeCand) {
+                const resolvedSize = hasDict ? matchDictExactFrontend(labelSizeCand, param.dictionary) : labelSizeCand;
+                if (resolvedSize && normalizeParamKeyToken(resolvedSize) !== normalizeParamKeyToken(currStr)) {
+                    conflicts.push({
+                        paramName,
+                        matchedKey,
+                        currentValue: currStr,
+                        labelValue: resolvedSize,
+                        labelSource: 'Wielkość / Format (Etykieta)',
+                        kind: currStr ? 'mismatch' : 'missing_from_label',
+                        message: currStr
+                            ? `${paramName}: „${currStr}” różni się od etykiety („${resolvedSize}”)`
+                            : `${paramName}: z etykiety wynika „${resolvedSize}”`
+                    });
+                }
+            }
+        } else if (normParam === 'liczba sztuk w opakowaniu' || normParam === 'liczba sztuk') {
+            const labelPiecesRaw = String(
+                features['Liczba sztuk (Etykieta)'] ||
+                features['Liczba sztuk w opakowaniu (Etykieta)'] ||
+                features['Liczba sztuk (Front)'] ||
+                ''
+            ).trim();
+            if (labelPiecesRaw && !/(?:pra[nń]|pranie|płuka[nń]|lavaggi|washes)/i.test(labelPiecesRaw)) {
+                const mPieces = labelPiecesRaw.match(/\d+/);
+                if (mPieces && mPieces[0] !== currStr) {
+                    conflicts.push({
+                        paramName,
+                        matchedKey,
+                        currentValue: currStr,
+                        labelValue: mPieces[0],
+                        labelSource: 'Liczba sztuk (Etykieta)',
+                        kind: currStr ? 'mismatch' : 'missing_from_label',
+                        message: currStr
+                            ? `${paramName}: „${currStr}” różni się od etykiety („${mPieces[0]}”)`
+                            : `${paramName}: z etykiety wynika „${mPieces[0]}”`
                     });
                 }
             }
@@ -566,30 +696,51 @@ export function detectLabelAllegroConflicts(features = {}, allegroSchema = []) {
                     });
                 }
             }
-        } else if ((normParam === 'zapach' || normParam === 'nuta zapachowa') && currStr) {
-            const scentRes = sanitizeScentValueFrontend(currStr);
-            if (!scentRes.valid) {
-                conflicts.push({
-                    paramName,
-                    matchedKey,
-                    currentValue: currStr,
-                    labelValue: '',
-                    labelSource: 'Walidator semantyczny',
-                    kind: 'invalid_scent',
-                    message: `${paramName}: wartość „${currStr}” nie jest nutą zapachową (funkcja/wariant produktu) — zalecane wyczyszczenie`
-                });
-            } else if (scentRes.translated && scentRes.value) {
-                const resolvedScent = hasDict ? (matchDictExactFrontend(scentRes.value, param.dictionary) || scentRes.value) : scentRes.value;
-                if (normalizeParamKeyToken(resolvedScent) !== normalizeParamKeyToken(currStr)) {
+        } else if (normParam === 'zapach' || normParam === 'nuta zapachowa') {
+            const labelScentRaw = String(features['Zapach (Etykieta)'] || features['Zapach (Front)'] || '').trim();
+            const labelScentRes = labelScentRaw ? sanitizeScentValueFrontend(labelScentRaw) : { valid: false, value: null };
+            if (labelScentRes.valid && labelScentRes.value) {
+                const resolvedLabelScent = hasDict ? (matchDictExactFrontend(labelScentRes.value, param.dictionary) || labelScentRes.value) : labelScentRes.value;
+                if (resolvedLabelScent && normalizeParamKeyToken(resolvedLabelScent) !== normalizeParamKeyToken(currStr)) {
                     conflicts.push({
                         paramName,
                         matchedKey,
                         currentValue: currStr,
-                        labelValue: resolvedScent,
-                        labelSource: 'Tłumaczenie PL',
-                        kind: 'translate_scent',
-                        message: `${paramName}: przetłumacz nutę zapachową „${currStr}” → „${resolvedScent}”`
+                        labelValue: resolvedLabelScent,
+                        labelSource: features['Zapach (Etykieta)'] ? 'Zapach (Etykieta)' : 'Zapach (Front)',
+                        kind: currStr ? 'mismatch' : 'missing_from_label',
+                        message: currStr
+                            ? `${paramName}: „${currStr}” różni się od etykiety („${resolvedLabelScent}”)`
+                            : `${paramName}: z etykiety wynika „${resolvedLabelScent}”`
                     });
+                    continue;
+                }
+            }
+            if (currStr) {
+                const scentRes = sanitizeScentValueFrontend(currStr);
+                if (!scentRes.valid) {
+                    conflicts.push({
+                        paramName,
+                        matchedKey,
+                        currentValue: currStr,
+                        labelValue: '',
+                        labelSource: 'Walidator semantyczny',
+                        kind: 'invalid_scent',
+                        message: `${paramName}: wartość „${currStr}” nie jest nutą zapachową (funkcja/wariant produktu) — zalecane wyczyszczenie`
+                    });
+                } else if (scentRes.translated && scentRes.value) {
+                    const resolvedScent = hasDict ? (matchDictExactFrontend(scentRes.value, param.dictionary) || scentRes.value) : scentRes.value;
+                    if (normalizeParamKeyToken(resolvedScent) !== normalizeParamKeyToken(currStr)) {
+                        conflicts.push({
+                            paramName,
+                            matchedKey,
+                            currentValue: currStr,
+                            labelValue: resolvedScent,
+                            labelSource: 'Tłumaczenie PL',
+                            kind: 'translate_scent',
+                            message: `${paramName}: przetłumacz nutę zapachową „${currStr}” → „${resolvedScent}”`
+                        });
+                    }
                 }
             }
         }
@@ -732,13 +883,52 @@ const FRONT_SCAN_PROTECTED_BACK_KEYS_FE = new Set([
     'Sposób użycia',
     'Sposób użycia (Etykieta)',
     'Pojemność nakrętki (Etykieta)',
+    'Pojemność / Waga (Etykieta)',
+    'Waga netto (Etykieta)',
+    'Wielkość / Format (Etykieta)',
+    'Marka (Etykieta)',
+    'Linia produktowa (Etykieta)',
+    'Wariant (Etykieta)',
+    'Zapach (Etykieta)',
+    'Wydajność (Etykieta)',
+    'Wydajność / Liczba sztuk (Etykieta)',
+    'Typ dozownika (Etykieta)',
+    'Dozownik (Etykieta)',
+    'Forma aplikacji (Etykieta)',
+    'Sposób spłukiwania (Etykieta)',
+    'Bez spłukiwania (Etykieta)',
+    'Twardość włosia (Etykieta)',
+    'Typ skóry / włosów (Etykieta)',
+    'Wskazania / Działanie (Etykieta)',
+    'Kluczowe składniki (Etykieta)',
+    'Deklaracje Free-From (Etykieta)',
+    'Wegański (Etykieta)',
+    'PAO (Etykieta)',
+    'UFI (Etykieta)',
+    'Kod EAN (Etykieta)',
+    'Materiał opakowania (Etykieta)',
+    'Adres producenta / Kontakt (Etykieta)',
+    'Certyfikaty (Etykieta)',
+    'Nagłówki ostrzeżeń (Etykieta)',
+    'Piktogramy CLP',
+    'Hasło ostrzegawcze CLP',
+    'Zwroty H (CLP)',
+    'Zwroty EUH (CLP)',
+    'Zwroty P (CLP)',
+    'Klasa / Kategoria zagrożenia CLP',
+    'Składniki niebezpieczne (CLP)',
+    'Detergent 648/2004 (Skład procentowy)',
+    'Oświadczenie o bezpieczeństwie (Etykieta)',
     'Piktogramy CLP (Etykieta)',
     'Nazwa produktu (Kontretykieta)',
+    'Postać (Etykieta)',
     'Przeznaczenie (Etykieta)',
     'Wyróżniki / Certyfikaty (Etykieta)',
+    'Kraj pochodzenia',
     'Kraj pochodzenia (Etykieta)',
     'Opakowanie (Etykieta)',
     'Liczba sztuk (Etykieta)',
+    'Liczba sztuk w opakowaniu (Etykieta)',
     'Liczba prań (Etykieta)',
     'pH (Etykieta)',
     'Producent',

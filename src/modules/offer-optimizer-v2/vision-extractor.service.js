@@ -310,6 +310,13 @@ KRYTYCZNE ZADANIA EKSTRAKCJI:
 10. Rodzaj opakowania ("opakowanie_rodzaj"): określ po polsku typ pojemnika ze zdjęcia (np. "plastikowa butelka z atomizerem", "butelka z pompką", "plastikowa butelka", "zapas / worek / doypack", "kartonik", "plastikowe pudełko", "puszka (spray)", "tubka", "słoik", "kanister"). Jeśli niepewne, null.
 11. Liczba sztuk ("liczba_sztuk"): wyłącznie jeśli na froncie wyraźnie podano liczbę sztuk/tabletek/kapsułek/wkładów (np. "40 szt.", "25 kapsułek", "12 szt."). Dla pojedynczej butelki bez oznaczenia wielopaku zwróć null.
 12. Kraj produkcji ("kraj_produkcji_etykieta"): wyłącznie jeśli wyraźnie widoczny na froncie (np. "Made in Italy" -> "Włochy", "Made in Germany" -> "Niemcy"). W przeciwnym razie null.
+13. Waga netto ("waga_netto"): jeśli oprócz lub zamiast objętości na froncie widnieje waga netto w gramach/kilogramach (np. "48 g", "150 g", "1.5 kg"), podaj dokładną wartość z jednostką; inaczej null.
+14. Wielkość / format opakowania ("wielkosc_format"): jeśli etykieta wyraźnie oznacza format (np. "Travel Size", "Mini", "Miniaturka", "Format podróżny", "Produkt pełnowymiarowy", "Family Size", "Mega"), zwróć ją; inaczej null.
+15. Typ skóry / włosów / tkanin ("typ_skory_wlosow"): typ docelowy widoczny na froncie przetłumaczony na polski (np. "skóra wrażliwa", "włosy suche", "tkaniny ciemne"); inaczej null.
+16. Działanie i właściwości ("dzialanie_wlasciwosci"): lista zweryfikowanych właściwości z frontu po polsku (np. ["nawilżające", "kojące", "chłodzące", "bez smug"]); inaczej [].
+17. Deklaracje Free-From / Cechy specjalne ("deklaracje_free_from"): wyłącznie deklaracje wyraźnie napisane na etykiecie po polsku (np. ["Vegan", "bez parabenów", "bez silikonów", "bez alkoholu", "testowany dermatologicznie"]); jeśli brak, zwróć [].
+18. Oznaczenia regulacyjne i kody jeśli widoczne z przodu: "numeric_ph" (liczba pH np. "5.5"), "pao_trwalosc" (symbol otwartego słoiczka np. "12M"), "ufi_code" (kod UFI), "manufacturer_name" (nazwa producenta), "manufacturer_address_contact" (adres/kontakt producenta), "ean_kod_kreskowy" (cyfry kodu EAN); jeśli niewidoczne, null.
+19. Jeśli na froncie (np. przy etykiecie 1-stronnej lub owijanej puszce/butelce) widoczny jest również skład INCI, ostrzeżenia bezpieczeństwa lub sposób użycia: podaj je analogicznie w "inci" (angielska nomenklatura INCI / WE 648/2004), "warnings" (po polsku) oraz "usage_instructions" (po polsku); w przeciwnym razie null.
 UWAGA PRAWNA (BPR 528/2012 & Allegro 2026): Jeśli na zagranicznym opakowaniu widnieje słowo "Igienizzante", "Antibatterico", "Sanitizing", "Antibacterial" lub "Antybakteryjny", tłumacz je wyłącznie jako "Higieniczna czystość" lub "Głębokie oczyszczanie" (zakaz przypisywania właściwości biobójczych/antybakteryjnych/przeciwwirusowych). Pomijaj wszelkie hasła reklamowe producenta, rankingi rynkowe i nazwy obcych firm rekomendujących.`;
 
 const frontVisionSchema = {
@@ -321,12 +328,19 @@ const frontVisionSchema = {
         pelna_nazwa_etykieta: { type: ["string", "null"] },
         bez_splukiwania: { type: ["boolean", "null"] },
         pojemnosc_waga: { type: ["string", "null"] },
+        waga_netto: { type: ["string", "null"] },
+        wielkosc_format: { type: ["string", "null"] },
         zapach_wariant: { type: ["string", "null"] },
         twardosc_wlosia: { type: ["string", "null"] },
         postac: { type: ["string", "null"] },
         dozownik: { type: ["string", "null"] },
         wydajnosc_liczba_uzyc: { type: ["string", "null"] },
         przeznaczenie_front: { type: ["string", "null"] },
+        typ_skory_wlosow: { type: ["string", "null"] },
+        dzialanie_wlasciwosci: {
+            type: "array",
+            items: { type: "string" }
+        },
         glowne_hasla_front: {
             type: "array",
             items: { type: "string" }
@@ -335,9 +349,22 @@ const frontVisionSchema = {
             type: "array",
             items: { type: "string" }
         },
+        deklaracje_free_from: {
+            type: "array",
+            items: { type: "string" }
+        },
         opakowanie_rodzaj: { type: ["string", "null"] },
         liczba_sztuk: { type: ["string", "null"] },
-        kraj_produkcji_etykieta: { type: ["string", "null"] }
+        kraj_produkcji_etykieta: { type: ["string", "null"] },
+        numeric_ph: { type: ["string", "null"] },
+        pao_trwalosc: { type: ["string", "null"] },
+        ufi_code: { type: ["string", "null"] },
+        manufacturer_name: { type: ["string", "null"] },
+        manufacturer_address_contact: { type: ["string", "null"] },
+        ean_kod_kreskowy: { type: ["string", "null"] },
+        inci: { type: ["string", "null"] },
+        warnings: { type: ["string", "null"] },
+        usage_instructions: { type: ["string", "null"] }
     },
     required: ["postac", "dozownik"]
 };
@@ -469,7 +496,9 @@ async function extractFrontPackFeatures(imageUrlOrCandidates, ean = null, onLog 
 
         const pimFeatures = {};
         if (result.marka_front && String(result.marka_front).trim().length > 0) {
-            pimFeatures['Marka'] = String(result.marka_front).trim();
+            const cleanBrand = String(result.marka_front).trim();
+            pimFeatures['Marka'] = cleanBrand;
+            pimFeatures['Marka (Front)'] = cleanBrand;
         }
         if (result.linia_produktowa_front && String(result.linia_produktowa_front).trim().length > 0) {
             const cleanLine = sanitizeVisionOfficialName(String(result.linia_produktowa_front).trim());
@@ -498,6 +527,16 @@ async function extractFrontPackFeatures(imageUrlOrCandidates, ean = null, onLog 
                 pimFeatures['Waga'] = val;
             }
         }
+        if (result.waga_netto && String(result.waga_netto).trim().length > 0) {
+            const weightVal = String(result.waga_netto).trim();
+            pimFeatures['Waga netto (Front)'] = weightVal;
+            if (!pimFeatures['Waga']) {
+                pimFeatures['Waga'] = weightVal;
+            }
+        }
+        if (result.wielkosc_format && String(result.wielkosc_format).trim().length > 0) {
+            pimFeatures['Wielkość / Format (Front)'] = String(result.wielkosc_format).trim();
+        }
         if (result.twardosc_wlosia && String(result.twardosc_wlosia).trim().length > 0) {
             pimFeatures['Twardość włosia'] = String(result.twardosc_wlosia).trim();
         }
@@ -517,6 +556,7 @@ async function extractFrontPackFeatures(imageUrlOrCandidates, ean = null, onLog 
                 const scentRes = sanitizeScentValue(rawZapach);
                 if (scentRes.valid && scentRes.value) {
                     pimFeatures['Zapach'] = scentRes.value;
+                    pimFeatures['Zapach (Front)'] = scentRes.value;
                 }
             }
         }
@@ -591,6 +631,57 @@ async function extractFrontPackFeatures(imageUrlOrCandidates, ean = null, onLog 
         }
         if (result.kraj_produkcji_etykieta && String(result.kraj_produkcji_etykieta).trim().length > 0) {
             pimFeatures['Kraj pochodzenia (Front)'] = String(result.kraj_produkcji_etykieta).trim();
+        }
+        if (result.typ_skory_wlosow && String(result.typ_skory_wlosow).trim().length > 0) {
+            const cleanSkinHair = sanitizeVisionFrontText(String(result.typ_skory_wlosow).trim());
+            if (cleanSkinHair) pimFeatures['Typ skóry / włosów (Front)'] = cleanSkinHair;
+        }
+        if (Array.isArray(result.dzialanie_wlasciwosci) && result.dzialanie_wlasciwosci.length > 0) {
+            const cleanEffects = sanitizeLabelHighlights(
+                result.dzialanie_wlasciwosci.map(s => String(s || '').trim()).filter(Boolean)
+            );
+            if (cleanEffects.text) pimFeatures['Wskazania / Działanie (Front)'] = cleanEffects.text;
+        }
+        if (Array.isArray(result.deklaracje_free_from) && result.deklaracje_free_from.length > 0) {
+            const freeList = result.deklaracje_free_from.map(s => sanitizeVisionFrontText(String(s || '').trim())).filter(Boolean);
+            if (freeList.length > 0) {
+                pimFeatures['Deklaracje Free-From (Front)'] = freeList.join(', ');
+                if (freeList.some(item => /\b(vegan|wegań)\b/i.test(item))) {
+                    pimFeatures['Wegański (Front)'] = 'Tak';
+                }
+            }
+        }
+        if (result.numeric_ph && /^\d+(?:[.,]\d+)?$/.test(String(result.numeric_ph).trim())) {
+            pimFeatures['pH (Front)'] = String(result.numeric_ph).trim().replace(',', '.');
+        }
+        if (result.pao_trwalosc && String(result.pao_trwalosc).trim().length > 0) {
+            pimFeatures['PAO (Front)'] = String(result.pao_trwalosc).trim();
+        }
+        if (result.ufi_code && String(result.ufi_code).trim().length > 0) {
+            pimFeatures['UFI (Front)'] = String(result.ufi_code).trim().toUpperCase();
+        }
+        if (result.manufacturer_name && String(result.manufacturer_name).trim().length >= 2) {
+            pimFeatures['Producent (Front)'] = String(result.manufacturer_name).trim();
+        }
+        if (result.manufacturer_address_contact && String(result.manufacturer_address_contact).trim().length >= 4) {
+            pimFeatures['Adres producenta / Kontakt (Front)'] = String(result.manufacturer_address_contact).trim();
+        }
+        if (result.ean_kod_kreskowy && /^\d{8,14}$/.test(String(result.ean_kod_kreskowy).replace(/\s+/g, ''))) {
+            pimFeatures['Kod EAN (Front)'] = String(result.ean_kod_kreskowy).replace(/\s+/g, '');
+        }
+        if (result.inci && String(result.inci).trim().length >= 4) {
+            const normalizedFrontInci = resolveNormalizedBackPackInci({ inci: result.inci });
+            if (normalizedFrontInci.validInci) {
+                pimFeatures['Skład/INCI (Front)'] = normalizedFrontInci.validInci;
+            }
+        }
+        if (result.warnings && String(result.warnings).trim().length >= 5) {
+            const cleanFrontWarn = sanitizeVisionFrontText(String(result.warnings).trim());
+            if (cleanFrontWarn) pimFeatures['Ostrzeżenia (Front)'] = cleanFrontWarn;
+        }
+        if (result.usage_instructions && String(result.usage_instructions).trim().length >= 5) {
+            const cleanFrontUsage = sanitizeVisionFrontText(String(result.usage_instructions).trim());
+            if (cleanFrontUsage) pimFeatures['Sposób użycia (Front)'] = cleanFrontUsage;
         }
 
         onLog(`[VISION EXTRACTOR] Pomyślnie odczytano ${Object.keys(pimFeatures).length} cech z etykiety frontowej: ${Object.keys(pimFeatures).join(', ')}.`);
@@ -692,7 +783,29 @@ ZASADY ANALIZY (DOKTRYNA ZAMKNIĘTEGO ŚWIATA – ZERO ZGADYWANIA):
    - W "country_of_origin" podaj kraj produkcji po polsku wyłącznie jeśli wyraźnie widoczny na etykiecie (np. "Made in Italy" -> "Włochy"). W przeciwnym razie null.
    - W "packaging_type" podaj rodzaj opakowania jeśli wyraźnie widoczny na etykiecie (np. "plastikowa butelka z atomizerem", "worek uzupełniający", "kartonik"). W przeciwnym razie null.
    - W "pieces_count" podaj liczbę fizycznych sztuk/tabletek/kapsułek WYŁĄCZNIE gdy jest to produkt sztukowy (np. "40 kapsułek", "25 tabletek"). Dla płynów i żeli w butelce NIE wpisuj liczby prań do pieces_count — zwróć null!
-   - W "numeric_ph" podaj wyłącznie wydrukowaną na etykiecie liczbę pH (np. "5.5", "3.0"), NIE zgaduj! W przeciwnym razie null.`;
+   - W "numeric_ph" podaj wyłącznie wydrukowaną na etykiecie liczbę pH (np. "5.5", "3.0"), NIE zgaduj! W przeciwnym razie null.
+
+6. PEŁNY PASZPORT OPAKOWANIA ZE ZDJĘĆ TYLNYCH I BOCZNYCH ("marka_kontretykieta", "linia_produktowa_kontretykieta", "wariant_kontretykieta", "pojemnosc_waga", "waga_netto", "wydajnosc_liczba_uzyc", "wielkosc_format", "dozownik", "bez_splukiwania", "twardosc_wlosia", "zapach_kontretykieta", "typ_skory_wlosow", "dzialanie_wlasciwosci", "kluczowe_skladniki", "deklaracje_free_from", "manufacturer_address_contact", "pao_trwalosc", "ufi_code", "ean_kod_kreskowy"):
+   - Czytaj WSZYSTKIE fakty niezależnie od tego, czy zostały wydrukowane z przodu, z tyłu czy na boku opakowania! Jeśli cokolwiek z poniższych jest widoczne na tylnym/bocznym zdjęciu lub na rozwinięciu panoramicznym, ZAWSZE to wyodrębnij:
+   - "pojemnosc_waga": dokładna pojemność nominalna lub waga z etykiety (np. "50 ml e", "400 ml", "1.5 l", "500 g", "1.7 oz") — NIGDY nie zgaduj, przepisz dokładnie z symbolu "e" / "ml" / "g" / "l". W przeciwnym razie null.
+   - "waga_netto": jeśli oprócz objętości podano też masę netto w g lub kg (np. "48 g", "NET WT. 1.7 oz 48 g"), podaj wartość metryczną z jednostką (np. "48 g"); inaczej null.
+   - "marka_kontretykieta": dokładna nazwa marki widoczna na kontretykiecie lub przy danych producenta (np. "Proraso", "Chanteclair", "Viakal"); inaczej null.
+   - "linia_produktowa_kontretykieta": nazwa linii produktowej / submarki widoczna na tylnej/bocznej etykiecie (z zachowaniem zakazu wpisywania samych nazw kategorii typu "Detersivo"); inaczej null.
+   - "wariant_kontretykieta": nazwa wariantu produktu z kontretykiety (np. "Rinfrescante", "Sensibile", "Classico"); inaczej null.
+   - "zapach_kontretykieta": wyłącznie rzeczywista nuta zapachowa zadeklarowana na etykiecie po polsku (np. "Eukaliptus i mentol", "Lawenda", "Białe piżmo"). Jeśli brak wyraźnej nuty zapachowej lub występują tylko składniki myjące, zwróć null!
+   - "wydajnosc_liczba_uzyc": podana na etykiecie liczba prań/zastosowań/porcji (np. "40 prań", "60 doz"); inaczej null.
+   - "wielkosc_format": wyraźnie nadrukowane oznaczenie formatu ("Travel Size", "Miniaturka", "Format podróżny", "Produkt pełnowymiarowy", "Family"); inaczej null.
+   - "dozownik": widoczny/opisany na zdjęciu mechanizm dozowania po polsku (np. "atomizer / spray", "pompka", "korek / nakrętka", "nakrętka z miarką", "brak"); inaczej null.
+   - "bez_splukiwania": true wyłącznie przy wyraźnym "Senza risciacquo / Bez spłukiwania / No rinse", inaczej false lub null.
+   - "twardosc_wlosia": dla szczoteczek i pędzli ("Soft", "Medium", "Hard", "Ultra Soft"); inaczej null.
+   - "typ_skory_wlosow": docelowy typ skóry, włosów lub tkanin z kontretykiety po polsku (np. "do skóry wrażliwej", "wszystkie typy skóry", "włosy suche i zniszczone", "tkaniny białe i kolorowe"); inaczej null.
+   - "dzialanie_wlasciwosci": tablica właściwości i działania z kontretykiety po polsku (np. ["chłodzące", "tonizujące", "nawilżające", "kojące"]); inaczej [].
+   - "kluczowe_skladniki": tablica rzeczywistych składników aktywnych wyróżnionych opisowo na etykiecie (np. ["Olej eukaliptusowy", "Mentol", "Aloes", "Masło shea"]); inaczej [].
+   - "deklaracje_free_from": tablica wyraźnych deklaracji producenta z etykiety (np. ["Vegan", "bez parabenów", "bez silikonów", "bez olejów mineralnych", "bez barwników", "bez SLES", "testowany dermatologicznie"]); jeśli brak na etykiecie, [].
+   - "manufacturer_address_contact": pełny adres pocztowy, e-mail lub strona kontaktowa producenta/podmiotu odpowiedzialnego GPSR (np. "Ludovico Martelli S.p.A., Via Faentina 169/12, 50014 Fiesole (FI), Italy"); inaczej null.
+   - "pao_trwalosc": wartość PAO przy ikonie otwartego słoiczka (np. "12M", "6M", "24M"); inaczej null.
+   - "ufi_code": kod UFI mieszaniny niebezpiecznej jeśli nadrukowany (np. "UFI: XXXX-XXXX-XXXX-XXXX"); inaczej null.
+   - "ean_kod_kreskowy": 8-14 cyfrowy kod kreskowy EAN/GTIN jeśli czytelny na etykiecie; inaczej null.`;
 
 const backPackInciSchema = {
     type: "object",
@@ -715,14 +828,42 @@ const backPackInciSchema = {
             items: { type: "string" }
         },
         oficjalna_nazwa_kontretykieta: { type: ["string", "null"] },
+        marka_kontretykieta: { type: ["string", "null"] },
+        linia_produktowa_kontretykieta: { type: ["string", "null"] },
+        wariant_kontretykieta: { type: ["string", "null"] },
+        pojemnosc_waga: { type: ["string", "null"] },
+        waga_netto: { type: ["string", "null"] },
+        wydajnosc_liczba_uzyc: { type: ["string", "null"] },
+        wielkosc_format: { type: ["string", "null"] },
+        dozownik: { type: ["string", "null"] },
+        bez_splukiwania: { type: ["boolean", "null"] },
+        twardosc_wlosia: { type: ["string", "null"] },
+        zapach_kontretykieta: { type: ["string", "null"] },
         postac_kontretykieta: { type: ["string", "null"] },
         target_surfaces: { type: ["string", "null"] },
+        typ_skory_wlosow: { type: ["string", "null"] },
+        dzialanie_wlasciwosci: {
+            type: "array",
+            items: { type: "string" }
+        },
+        kluczowe_skladniki: {
+            type: "array",
+            items: { type: "string" }
+        },
+        deklaracje_free_from: {
+            type: "array",
+            items: { type: "string" }
+        },
         certifications_and_claims: { type: ["string", "null"] },
         manufacturer_name: { type: ["string", "null"] },
+        manufacturer_address_contact: { type: ["string", "null"] },
         country_of_origin: { type: ["string", "null"] },
         packaging_type: { type: ["string", "null"] },
         pieces_count: { type: ["string", "null"] },
-        numeric_ph: { type: ["string", "null"] }
+        numeric_ph: { type: ["string", "null"] },
+        pao_trwalosc: { type: ["string", "null"] },
+        ufi_code: { type: ["string", "null"] },
+        ean_kod_kreskowy: { type: ["string", "null"] }
     },
     required: ["has_ingredients_label", "inci"]
 };
@@ -823,6 +964,20 @@ function buildProEscalationPrompt(backPromptText, escalationReasons = [], isMult
 function mergeProEscalationResult(baseResult, proResult) {
     const mergedRawComp = proResult.raw_composition_text || baseResult.raw_composition_text || null;
     const mergedInci = proResult.inci || baseResult.inci || null;
+    const pickNonEmptyScalar = (key) => {
+        const pVal = proResult?.[key];
+        if (typeof pVal === 'string' && pVal.trim().length > 0) return pVal;
+        if (typeof pVal === 'boolean') return pVal;
+        const bVal = baseResult?.[key];
+        if (typeof bVal === 'string' && bVal.trim().length > 0) return bVal;
+        if (typeof bVal === 'boolean') return bVal;
+        return null;
+    };
+    const pickNonEmptyArray = (key) => (
+        Array.isArray(proResult?.[key]) && proResult[key].length > 0
+            ? proResult[key]
+            : (Array.isArray(baseResult?.[key]) ? baseResult[key] : [])
+    );
     return {
         ...baseResult,
         ...proResult,
@@ -835,14 +990,40 @@ function mergeProEscalationResult(baseResult, proResult) {
         inci: mergedInci,
         raw_composition_text: mergedRawComp,
         warnings: proResult.warnings || baseResult.warnings,
-        clp_pictograms: Array.isArray(proResult.clp_pictograms) && proResult.clp_pictograms.length > 0
-            ? proResult.clp_pictograms
-            : baseResult.clp_pictograms,
+        clp_pictograms: pickNonEmptyArray('clp_pictograms'),
         usage_instructions: proResult.usage_instructions !== undefined ? proResult.usage_instructions : baseResult.usage_instructions,
         cap_capacity_ml: proResult.cap_capacity_ml !== undefined ? proResult.cap_capacity_ml : baseResult.cap_capacity_ml,
         cap_capacity_legible: proResult.cap_capacity_legible !== undefined ? proResult.cap_capacity_legible : baseResult.cap_capacity_legible,
         dosage_table_legibility: proResult.dosage_table_legibility || baseResult.dosage_table_legibility,
-        unreadable_fields: Array.isArray(proResult.unreadable_fields) ? proResult.unreadable_fields : baseResult.unreadable_fields
+        unreadable_fields: Array.isArray(proResult.unreadable_fields) ? proResult.unreadable_fields : baseResult.unreadable_fields,
+        oficjalna_nazwa_kontretykieta: pickNonEmptyScalar('oficjalna_nazwa_kontretykieta'),
+        marka_kontretykieta: pickNonEmptyScalar('marka_kontretykieta'),
+        linia_produktowa_kontretykieta: pickNonEmptyScalar('linia_produktowa_kontretykieta'),
+        wariant_kontretykieta: pickNonEmptyScalar('wariant_kontretykieta'),
+        pojemnosc_waga: pickNonEmptyScalar('pojemnosc_waga'),
+        waga_netto: pickNonEmptyScalar('waga_netto'),
+        wydajnosc_liczba_uzyc: pickNonEmptyScalar('wydajnosc_liczba_uzyc'),
+        wielkosc_format: pickNonEmptyScalar('wielkosc_format'),
+        dozownik: pickNonEmptyScalar('dozownik'),
+        bez_splukiwania: pickNonEmptyScalar('bez_splukiwania'),
+        twardosc_wlosia: pickNonEmptyScalar('twardosc_wlosia'),
+        zapach_kontretykieta: pickNonEmptyScalar('zapach_kontretykieta'),
+        postac_kontretykieta: pickNonEmptyScalar('postac_kontretykieta'),
+        target_surfaces: pickNonEmptyScalar('target_surfaces'),
+        typ_skory_wlosow: pickNonEmptyScalar('typ_skory_wlosow'),
+        dzialanie_wlasciwosci: pickNonEmptyArray('dzialanie_wlasciwosci'),
+        kluczowe_skladniki: pickNonEmptyArray('kluczowe_skladniki'),
+        deklaracje_free_from: pickNonEmptyArray('deklaracje_free_from'),
+        certifications_and_claims: pickNonEmptyScalar('certifications_and_claims'),
+        manufacturer_name: pickNonEmptyScalar('manufacturer_name'),
+        manufacturer_address_contact: pickNonEmptyScalar('manufacturer_address_contact'),
+        country_of_origin: pickNonEmptyScalar('country_of_origin'),
+        packaging_type: pickNonEmptyScalar('packaging_type'),
+        pieces_count: pickNonEmptyScalar('pieces_count'),
+        numeric_ph: pickNonEmptyScalar('numeric_ph'),
+        pao_trwalosc: pickNonEmptyScalar('pao_trwalosc'),
+        ufi_code: pickNonEmptyScalar('ufi_code'),
+        ean_kod_kreskowy: pickNonEmptyScalar('ean_kod_kreskowy')
     };
 }
 
@@ -978,6 +1159,92 @@ function buildBackPackParsedOutput(result, {
     }
     if (result.numeric_ph && typeof result.numeric_ph === 'string' && /^\d+(?:[.,]\d+)?$/.test(result.numeric_ph.trim())) {
         pimFeatures['pH (Etykieta)'] = result.numeric_ph.trim().replace(',', '.');
+    }
+
+    if (result.marka_kontretykieta && typeof result.marka_kontretykieta === 'string' && result.marka_kontretykieta.trim().length >= 2) {
+        pimFeatures['Marka (Etykieta)'] = result.marka_kontretykieta.trim();
+    }
+    if (result.linia_produktowa_kontretykieta && typeof result.linia_produktowa_kontretykieta === 'string' && result.linia_produktowa_kontretykieta.trim().length >= 2) {
+        const cleanBackLine = sanitizeVisionOfficialName(result.linia_produktowa_kontretykieta.trim());
+        if (cleanBackLine && !isGenericCategoryWordNotLine(cleanBackLine)) {
+            pimFeatures['Linia produktowa (Etykieta)'] = cleanBackLine;
+        }
+    }
+    if (result.wariant_kontretykieta && typeof result.wariant_kontretykieta === 'string' && result.wariant_kontretykieta.trim().length >= 2) {
+        const cleanBackVariant = sanitizeVisionOfficialName(result.wariant_kontretykieta.trim());
+        if (cleanBackVariant) pimFeatures['Wariant (Etykieta)'] = cleanBackVariant;
+    }
+    if (result.pojemnosc_waga && typeof result.pojemnosc_waga === 'string' && result.pojemnosc_waga.trim().length >= 2) {
+        const rawBackCap = result.pojemnosc_waga.trim().replace(/\s+e$/i, '').trim();
+        if (rawBackCap) pimFeatures['Pojemność / Waga (Etykieta)'] = rawBackCap;
+    }
+    if (result.waga_netto && typeof result.waga_netto === 'string' && result.waga_netto.trim().length >= 2) {
+        pimFeatures['Waga netto (Etykieta)'] = result.waga_netto.trim();
+    }
+    if (result.wydajnosc_liczba_uzyc && typeof result.wydajnosc_liczba_uzyc === 'string' && result.wydajnosc_liczba_uzyc.trim().length >= 2) {
+        pimFeatures['Wydajność (Etykieta)'] = result.wydajnosc_liczba_uzyc.trim();
+    }
+    if (result.wielkosc_format && typeof result.wielkosc_format === 'string' && result.wielkosc_format.trim().length >= 2) {
+        pimFeatures['Wielkość / Format (Etykieta)'] = result.wielkosc_format.trim();
+    }
+    if (result.dozownik && typeof result.dozownik === 'string' && result.dozownik.trim().length >= 2) {
+        pimFeatures['Typ dozownika (Etykieta)'] = result.dozownik.trim();
+    }
+    if (result.bez_splukiwania === true) {
+        pimFeatures['Sposób spłukiwania (Etykieta)'] = 'Bez spłukiwania';
+    }
+    if (result.twardosc_wlosia && typeof result.twardosc_wlosia === 'string' && result.twardosc_wlosia.trim().length >= 2) {
+        pimFeatures['Twardość włosia (Etykieta)'] = result.twardosc_wlosia.trim();
+    }
+    if (result.zapach_kontretykieta && typeof result.zapach_kontretykieta === 'string' && result.zapach_kontretykieta.trim().length >= 2) {
+        const rawBackScent = sanitizeVisionOfficialName(result.zapach_kontretykieta.trim());
+        const scentRes = sanitizeScentValue(rawBackScent);
+        if (scentRes.valid && scentRes.value) {
+            pimFeatures['Zapach (Etykieta)'] = scentRes.value;
+        }
+    }
+    if (result.typ_skory_wlosow && typeof result.typ_skory_wlosow === 'string' && result.typ_skory_wlosow.trim().length >= 3) {
+        const cleanSkin = sanitizeVisionFrontText(result.typ_skory_wlosow.trim());
+        if (cleanSkin) pimFeatures['Typ skóry / włosów (Etykieta)'] = cleanSkin;
+    }
+    if (Array.isArray(result.dzialanie_wlasciwosci) && result.dzialanie_wlasciwosci.length > 0) {
+        const cleanEffects = sanitizeLabelHighlights(
+            result.dzialanie_wlasciwosci.map(s => String(s || '').trim()).filter(Boolean)
+        );
+        if (cleanEffects.text) pimFeatures['Wskazania / Działanie (Etykieta)'] = cleanEffects.text;
+    }
+    if (Array.isArray(result.kluczowe_skladniki) && result.kluczowe_skladniki.length > 0) {
+        const rawBackHero = result.kluczowe_skladniki
+            .map(s => sanitizeVisionFrontText(String(s).trim()))
+            .filter(Boolean);
+        const filteredBackHero = filterHeroIngredients(rawBackHero);
+        if (filteredBackHero.ingredients.length > 0) {
+            pimFeatures['Kluczowe składniki (Etykieta)'] = filteredBackHero.ingredients.join(', ');
+        }
+    }
+    if (Array.isArray(result.deklaracje_free_from) && result.deklaracje_free_from.length > 0) {
+        const freeBackList = result.deklaracje_free_from.map(s => sanitizeVisionFrontText(String(s || '').trim())).filter(Boolean);
+        if (freeBackList.length > 0) {
+            pimFeatures['Deklaracje Free-From (Etykieta)'] = freeBackList.join(', ');
+            if (freeBackList.some(item => /\b(vegan|wegań)\b/i.test(item))) {
+                pimFeatures['Wegański (Etykieta)'] = 'Tak';
+            }
+        }
+    }
+    if (result.manufacturer_address_contact && typeof result.manufacturer_address_contact === 'string' && result.manufacturer_address_contact.trim().length >= 4) {
+        pimFeatures['Adres producenta / Kontakt (Etykieta)'] = result.manufacturer_address_contact.trim();
+    }
+    if (result.pao_trwalosc && typeof result.pao_trwalosc === 'string' && result.pao_trwalosc.trim().length >= 2) {
+        pimFeatures['PAO (Etykieta)'] = result.pao_trwalosc.trim();
+    }
+    if (result.ufi_code && typeof result.ufi_code === 'string' && result.ufi_code.trim().length >= 4) {
+        pimFeatures['UFI (Etykieta)'] = result.ufi_code.trim().toUpperCase();
+    }
+    if (result.ean_kod_kreskowy && typeof result.ean_kod_kreskowy === 'string') {
+        const cleanEan = result.ean_kod_kreskowy.replace(/\s+/g, '');
+        if (/^\d{8,14}$/.test(cleanEan)) {
+            pimFeatures['Kod EAN (Etykieta)'] = cleanEan;
+        }
     }
 
     const finalLegibility = String(result.dosage_table_legibility || '').toUpperCase().trim() || null;
@@ -1472,6 +1739,7 @@ module.exports = {
     resolveNormalizedBackPackInci,
     evaluateBackPackEscalationReasons,
     buildBackPackParsedOutput,
+    mergeProEscalationResult,
     sanitizeVisionFrontText,
     sanitizeVisionOfficialName,
     FRONT_VISION_PROMPT,

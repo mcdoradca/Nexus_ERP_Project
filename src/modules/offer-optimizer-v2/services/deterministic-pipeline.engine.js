@@ -8,6 +8,7 @@ const {
     stripMarketingScareAndFillerBulletsFromSection3
 } = require('../normalization');
 const { classifyProductPhysicalForm } = require('./product-form.classifier');
+const { resolveUnifiedPackagingPassport } = require('./packaging-ssot.service');
 const {
     sanitizeLabelHighlights,
     sanitizeAllegroMarketingText
@@ -182,7 +183,7 @@ function normalizeCapacityValue(rawCapacity, productName = '', visionFeatures = 
         return `${String(numStr).replace('.', ',')} ${unit}`;
     };
 
-    const visionCap = visionFeatures?.['Pojemność / Waga'] || visionFeatures?.['Pojemność'] || visionFeatures?.['Waga'] || '';
+    const visionCap = visionFeatures?.['Pojemność / Waga'] || visionFeatures?.['Pojemność / Waga (Etykieta)'] || visionFeatures?.['Pojemność'] || visionFeatures?.['Waga'] || '';
     if (visionCap && /\b(\d+(?:[.,]\d+)?)\s*(ml|l|litr|g|kg|gram|szt\.?|kaps\.?|tabletek|kapsułek|prań)\b/i.test(String(visionCap))) {
         const m = String(visionCap).trim().match(/^(\d+(?:[.,]\d+)?)\s*(ml|l|litr|g|kg|gram|szt\.?|kaps\.?|tabletek|kapsułek|prań)$/i);
         if (m) {
@@ -353,6 +354,8 @@ function resolveCanonicalProductName({
     const officialLine = String(
         visionFeatures?.['Linia produktowa (Front)'] ||
         features?.['Linia produktowa (Front)'] ||
+        visionFeatures?.['Linia produktowa (Etykieta)'] ||
+        features?.['Linia produktowa (Etykieta)'] ||
         line ||
         features?.['Linia'] ||
         ''
@@ -360,6 +363,8 @@ function resolveCanonicalProductName({
     const officialVariant = String(
         visionFeatures?.['Wariant (Etykieta Front)'] ||
         features?.['Wariant (Etykieta Front)'] ||
+        visionFeatures?.['Wariant (Etykieta)'] ||
+        features?.['Wariant (Etykieta)'] ||
         ''
     ).trim();
 
@@ -372,7 +377,7 @@ function resolveCanonicalProductName({
     }
 
     const resolvedCap = normalizeCapacityValue(
-        capacity || visionFeatures?.['Pojemność / Waga'] || visionFeatures?.['Pojemność'] || features?.['Pojemność'] || '',
+        visionFeatures?.['Pojemność / Waga'] || visionFeatures?.['Pojemność / Waga (Etykieta)'] || features?.['Pojemność / Waga'] || features?.['Pojemność / Waga (Etykieta)'] || capacity || visionFeatures?.['Pojemność'] || features?.['Pojemność'] || '',
         rawName,
         visionFeatures
     );
@@ -1285,13 +1290,17 @@ function buildDeterministicSection5({
     grossWeight = null,
     contentProfile = null
 } = {}) {
+    const passportS5 = resolveUnifiedPackagingPassport(
+        { ...(features || {}), ...(visionFeatures || {}) },
+        { extracted: { brand, line, capacity }, categoryName: features?.['Kategoria'] || '' }
+    );
     const cleanTitle = resolveCanonicalProductName({
         productName: productName || '',
-        brand: brand || features?.['Marka'] || visionFeatures?.['Marka'] || '',
-        capacity,
+        brand: (passportS5.brandFromLabel ? passportS5.brand : '') || brand || features?.['Marka'] || visionFeatures?.['Marka'] || '',
+        capacity: (passportS5.capacityFromLabel ? passportS5.capacityRaw : '') || capacity,
         visionFeatures,
         features,
-        line
+        line: (passportS5.lineFromLabel ? passportS5.line : '') || line
     });
     const items = [];
     const presetIdx = Number(contentProfile?.presetIndex || 0);
@@ -1324,20 +1333,20 @@ function buildDeterministicSection5({
     };
 
     const isInvalidManufacturer = (m) => !m || /^(?:null|undefined|brak|brak\s+danych|nieznany|nieznany\s+producent|unknown|n\/a|-)$/i.test(String(m).trim());
-    let resolvedBrand = brand || features?.['Marka'] || features?.['Brand'] || visionFeatures?.['Marka'] || '';
+    let resolvedBrand = (passportS5.brandFromLabel ? passportS5.brand : '') || brand || features?.['Marka'] || features?.['Brand'] || visionFeatures?.['Marka'] || '';
     if (!resolvedBrand && cleanTitle) {
-        const brandMatch = cleanTitle.match(/^(Dual\s+Power|Chanteclair|Cif|Coccolino|Soft|Dermomed|Svelto|Lysoform|Spuma\s+di\s+Sciampagna|Tesori\s+d'Oriente|Felce\s+Azzurra|Quasar|Napisan|Winni's|Omino\s+Bianco|Smac|Vetril|Bref|Domestos|Ajax|Frosch|Ace|Viakal)\b/i);
+        const brandMatch = cleanTitle.match(/^(Dual\s+Power|Chanteclair|Cif|Coccolino|Soft|Dermomed|Svelto|Lysoform|Spuma\s+di\s+Sciampagna|Tesori\s+d'Oriente|Felce\s+Azzurra|Quasar|Napisan|Winni's|Omino\s+Bianco|Smac|Vetril|Bref|Domestos|Ajax|Frosch|Ace|Viakal|Proraso)\b/i);
         if (brandMatch) {
             resolvedBrand = brandMatch[1];
         }
     }
     const registryEntity = brandResponsibleService.findResponsibleEntity(resolvedBrand, cleanTitle);
-    const rawManufacturerCandidates = [manufacturer, features?.['Producent'], visionFeatures?.['Producent']];
+    const rawManufacturerCandidates = [manufacturer, passportS5.manufacturerName, features?.['Producent'], visionFeatures?.['Producent']];
     let resolvedManufacturer = rawManufacturerCandidates.find(c => !isInvalidManufacturer(c)) || '';
     if (registryEntity && registryEntity.name && (!resolvedManufacturer || /^(?:unilever|unilever\s+europe\s+b\.?v\.?)$/i.test(String(resolvedManufacturer).trim()))) {
         resolvedManufacturer = registryEntity.name;
     }
-    const candidateLine = visionFeatures?.['Linia produktowa (Front)'] || features?.['Linia produktowa (Front)'] || line || features?.['Linia'] || visionFeatures?.['Linia'] || '';
+    const candidateLine = (passportS5.lineFromLabel ? passportS5.line : '') || visionFeatures?.['Linia produktowa (Front)'] || features?.['Linia produktowa (Front)'] || line || features?.['Linia'] || visionFeatures?.['Linia'] || '';
     const resolvedLine = isGenericCategoryWordNotLine(candidateLine) ? '' : candidateLine;
     const isValidParam = (v) => v !== undefined && v !== null && String(v).trim() !== '' && !/^(?:null|undefined|brak\s+danych|n\/a|-)$/i.test(String(v).trim());
     const labelFormS5 = resolveLabelPhysicalForm({
@@ -1355,7 +1364,7 @@ function buildDeterministicSection5({
             ? (labelFormS5.canonicalForm || 'płyn')
             : rawPostacCand;
     }
-    const rawCap = capacity || visionFeatures?.['Pojemność / Waga'] || visionFeatures?.['Pojemność'] || visionFeatures?.['Waga'] || features?.['Pojemność'] || features?.['Waga'] || '';
+    const rawCap = (passportS5.capacityFromLabel ? passportS5.capacityRaw : '') || capacity || visionFeatures?.['Pojemność / Waga'] || visionFeatures?.['Pojemność'] || visionFeatures?.['Waga'] || features?.['Pojemność'] || features?.['Waga'] || '';
     const resolvedCapacity = normalizeCapacityValue(rawCap, cleanTitle, visionFeatures);
 
     // Obliczanie parametru logistycznego wagi brutto

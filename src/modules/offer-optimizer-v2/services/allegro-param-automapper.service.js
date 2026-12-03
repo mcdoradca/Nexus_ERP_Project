@@ -11,6 +11,7 @@ const {
     analyzeInciForAllegroParams,
     filterContradictoryFreeFromTokens
 } = require('./inci-allegro-analyzer.service');
+const { resolveUnifiedPackagingPassport } = require('./packaging-ssot.service');
 
 function normalizeKey(str = '') {
     return String(str || '')
@@ -438,12 +439,12 @@ function buildPackagingCandidates(rawPackaging = '', rawDispenser = '', formInfo
 
     if (formInfo.isRefill || /\b(doypack|zgrzewany\s+worek|worek|zapas|uzupełnieni)\b/i.test(joined)) {
         candidates.push('zgrzewany worek', 'saszetka', 'plastikowa butelka', 'butelka');
+    } else if (/puszk|aerozol|pressuriz|pojemnik\s+pod\s+ciśn/i.test(joined) && !(/butelk/.test(joined) && /atomizer|trigger|spryskiwacz/.test(joined))) {
+        candidates.push('puszka (spray)', 'puszka', 'spray');
     } else if (/atomizer|spray|spryskiwacz|trigger/i.test(joined) || formInfo.form === 'spray') {
         candidates.push('plastikowa butelka z atomizerem', 'butelka z atomizerem', 'atomizer', 'plastikowa butelka', 'puszka (spray)');
     } else if (/pompk/i.test(joined)) {
         candidates.push('butelka z pompką', 'plastikowa butelka', 'butelka');
-    } else if (/puszk|aerozol/i.test(joined)) {
-        candidates.push('puszka (spray)', 'puszka');
     } else if (/saszetk/i.test(joined)) {
         candidates.push('saszetka');
     } else if (/pudełk|box/i.test(joined) || formInfo.form === 'tablet' || formInfo.form === 'capsule') {
@@ -679,10 +680,21 @@ function mapPackagingFeaturesToAllegroSchema({
     const skippedExisting = [];
     const unmatchedRequired = [];
 
+    const categoryName = String(hintFeatures['Kategoria'] || product?.category?.name || '').trim();
+    const passport = resolveUnifiedPackagingPassport(hintFeatures, {
+        extracted: {
+            brand: product?.brand?.name,
+            capacity: product?.capacity,
+            line: hintFeatures['Linia']
+        },
+        categoryName
+    });
+
     const hasExplicitLabelEvidence = Boolean(
         hintFeatures['_labelsPreScannedAt'] ||
         Object.keys(vFront).length > 0 ||
-        Object.keys(vBack).length > 0
+        Object.keys(vBack).length > 0 ||
+        passport.evidenceSources.length > 0
     );
     const verifiedLabelYield = extractVerifiedLabelYield({
         visionFront: vFront,
@@ -693,36 +705,47 @@ function mapPackagingFeaturesToAllegroSchema({
         vFront['Pojemność / Waga'],
         vFront['Pojemność'],
         vBack['Pojemność / Waga (Etykieta)'],
-        hasExplicitLabelEvidence ? hintFeatures['Pojemność / Waga'] : ''
+        (passport.capacityFromLabel || hasExplicitLabelEvidence) ? passport.capacityRaw : ''
     ].filter(Boolean).join(' ').trim();
     const verifiedLabelWeightSource = [
+        passport.weightNetFromLabel ? passport.weightNetRaw : '',
         vFront['Waga'],
+        vBack['Waga netto (Etykieta)'],
         !formInfo.hasAqueousSignal ? vFront['Pojemność / Waga'] : '',
-        (!formInfo.hasAqueousSignal && hasExplicitLabelEvidence) ? hintFeatures['Pojemność / Waga'] : ''
+        (!formInfo.hasAqueousSignal && (passport.capacityFromLabel || hasExplicitLabelEvidence)) ? passport.capacityRaw : ''
     ].filter(Boolean).join(' ').trim();
     const verifiedLabelCountry = String(
         vFront['Kraj pochodzenia (Front)'] ||
         vFront['Kraj produkcji (Etykieta)'] ||
         vBack['Kraj pochodzenia (Etykieta)'] ||
+        (passport.countryFromLabel ? passport.country : '') ||
         ''
     ).trim();
     const verifiedLabelPackaging = String(
         vFront['Opakowanie (Front)'] ||
         vBack['Opakowanie (Etykieta)'] ||
+        passport.packagingRaw ||
         ''
     ).trim();
     const verifiedLabelDispenser = String(
         vFront['Dozownik'] ||
         vBack['Dozownik (Etykieta)'] ||
+        vBack['Typ dozownika (Etykieta)'] ||
+        passport.dispenser ||
         ''
     ).trim();
     const verifiedLabelPiecesText = [
         vFront['Liczba sztuk (Front)'],
-        vBack['Liczba sztuk (Etykieta)']
+        vBack['Liczba sztuk (Etykieta)'],
+        passport.pieceCount
     ].filter(v => v && !/(?<![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ])(?:pra[nń]|pranie|płuka[nń]|płukanie|lavaggi|washes)(?![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ])/i.test(String(v))).join(' ').trim();
 
     const rawBrand = String(
-        product?.brand?.name || hintFeatures['Marka'] || vFront['Marka'] || ''
+        (passport.brandFromLabel ? passport.brand : '') ||
+        product?.brand?.name ||
+        hintFeatures['Marka'] ||
+        vFront['Marka'] ||
+        ''
     ).trim();
     const responsibleEntity = brandResponsibleService.findResponsibleEntity(rawBrand, productName);
 
@@ -742,17 +765,20 @@ function mapPackagingFeaturesToAllegroSchema({
     const rawCapacityText = [
         vFront['Pojemność / Waga'],
         vFront['Pojemność'],
-        vFront['Waga'],
+        vBack['Pojemność / Waga (Etykieta)'],
+        passport.capacityRaw,
         hintFeatures['Pojemność / Waga'],
         hintFeatures['Pojemność'],
         productName
     ].filter(Boolean).join(' ');
 
     const rawWeightNetText = [
+        passport.weightNetRaw,
         vFront['Waga'],
+        vBack['Waga netto (Etykieta)'],
         hintFeatures['Waga'],
         hintFeatures['Waga produktu'],
-        !formInfo.hasAqueousSignal ? vFront['Pojemność / Waga'] : '',
+        !formInfo.hasAqueousSignal ? (passport.capacityRaw || vFront['Pojemność / Waga']) : '',
         !formInfo.hasAqueousSignal ? productName : ''
     ].filter(Boolean).join(' ');
 
@@ -765,12 +791,13 @@ function mapPackagingFeaturesToAllegroSchema({
     const rawPiecesExplicitText = [
         vFront['Liczba sztuk (Front)'],
         vBack['Liczba sztuk (Etykieta)'],
+        passport.pieceCount,
         hintFeatures['Liczba sztuk (Front)'],
         hintFeatures['Liczba sztuk']
     ].filter(v => v && !/(?<![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ])(?:pra[nń]|pranie|płuka[nń]|płukanie|lavaggi|washes)(?![a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ])/i.test(String(v))).join(' ');
     const rawPiecesText = [rawPiecesExplicitText, productName].filter(Boolean).join(' ');
 
-    const labelScentRaw = String(vFront['Zapach'] || vBack['Zapach (Etykieta)'] || '').trim();
+    const labelScentRaw = String(vFront['Zapach'] || vFront['Zapach (Front)'] || vBack['Zapach (Etykieta)'] || (passport.scentFromLabel ? passport.scentRaw : '') || '').trim();
     const labelScentRes = labelScentRaw ? sanitizeScentValue(labelScentRaw) : { valid: false, value: null };
     const fallbackScentRaw = String(hintFeatures['Zapach'] || hintFeatures['Nuta zapachowa'] || '').trim();
     const fallbackScentRes = fallbackScentRaw ? sanitizeScentValue(fallbackScentRaw) : { valid: false, value: null };
@@ -778,16 +805,20 @@ function mapPackagingFeaturesToAllegroSchema({
         ? (labelScentRes.valid ? labelScentRes.value : (fallbackScentRes.valid ? fallbackScentRes.value : ''))
         : '';
 
-    const variantFront = String(vFront['Wariant (Etykieta Front)'] || hintFeatures['Wariant (Etykieta Front)'] || '').trim();
+    const variantFront = String(vFront['Wariant (Etykieta Front)'] || hintFeatures['Wariant (Etykieta Front)'] || passport.variant || '').trim();
     const usageTextSources = [
         vBack['Sposób użycia (Etykieta)'],
         hintFeatures['Sposób użycia (Etykieta)'],
-        hintFeatures['Sposób użycia']
+        hintFeatures['Sposób użycia'],
+        passport.usageInstructions
     ].filter(Boolean).join(' ');
 
     const labelClaimsText = [
         vFront['Wyróżniki (Etykieta Front)'],
         vBack['Wyróżniki / Certyfikaty (Etykieta)'],
+        passport.freeFromClaims,
+        passport.effects,
+        passport.isVegan ? 'Vegan' : '',
         hintFeatures['Wyróżniki (Etykieta Front)'],
         hintFeatures['Wyróżniki / Certyfikaty (Etykieta)'],
         hintFeatures['Wyróżniki'],
@@ -799,18 +830,54 @@ function mapPackagingFeaturesToAllegroSchema({
         productName,
         vFront['Przeznaczenie (Front)'],
         vBack['Przeznaczenie (Etykieta)'],
+        passport.usageArea,
+        passport.skinHairType,
+        passport.effects,
         hintFeatures['Przeznaczenie (Front)'],
         hintFeatures['Przeznaczenie (Etykieta)'],
         hintFeatures['Przeznaczenie']
     ].filter(Boolean).join(' ');
 
-    const categoryName = String(hintFeatures['Kategoria'] || product?.category?.name || '').trim();
+    const skinHairAndEffectsCandidates = [
+        passport.skinHairType,
+        passport.effects,
+        labelClaimsText,
+        purposeTextSources
+    ]
+        .filter(Boolean)
+        .join(', ')
+        .split(/[,;|]/)
+        .map(s => s.trim())
+        .filter(s => s.length >= 2);
+    if (/wrażliw|sensitiv|delikatn/i.test(`${passport.skinHairType} ${passport.effects} ${labelClaimsText} ${productName}`)) {
+        skinHairAndEffectsCandidates.push('do skóry wrażliwej', 'skóra wrażliwa', 'kojące', 'łagodzące');
+    }
+    if (/chłodz|rinfresc|cooling|mentol|eukaliptus/i.test(`${passport.effects} ${passport.scentRaw} ${labelClaimsText} ${productName}`)) {
+        skinHairAndEffectsCandidates.push('efekt chłodzenia', 'chłodzące', 'odświeżające');
+    }
+    if (/nawilż|idrat|moistur/i.test(`${passport.effects} ${labelClaimsText} ${productName}`)) {
+        skinHairAndEffectsCandidates.push('nawilżające', 'nawilżenie');
+    }
+
+    const verifiedLabelSize = passport.sizeFormat || '';
+
     const inciAnalysis = analyzeInciForAllegroParams({
         inciText,
         labelClaimsText,
         productName,
         categoryName
     });
+    if (passport.heroIngredients) {
+        const extraHeroes = String(passport.heroIngredients)
+            .split(/[,;|]/)
+            .map(s => s.trim())
+            .filter(Boolean);
+        for (const h of extraHeroes) {
+            if (!inciAnalysis.containsOptions.some(c => normalizeKey(c) === normalizeKey(h))) {
+                inciAnalysis.containsOptions.push(h);
+            }
+        }
+    }
 
     const traitCandidates = buildCechyDodatkoweCandidates({
         productName,
@@ -878,6 +945,38 @@ function mapPackagingFeaturesToAllegroSchema({
                     overrideExistingKey = existingKey;
                     overrideReason = 'label_form_ssot';
                 }
+            } else if (normParamName === 'rodzaj' && labelForm.isVerifiedFromLabel && labelForm.canonicalForm) {
+                const candList = [
+                    ...buildPostacCandidates(formInfo, effectivePostacHint, { strictLiquid }),
+                    ...buildPurposeAndTypeCandidates(purposeTextSources)
+                ];
+                const labelType = isDict ? matchDictionaryOption(candList, param.dictionary) : labelForm.canonicalForm;
+                if (labelType && normalizeKey(labelType) !== normalizeKey(existingRawVal)) {
+                    shouldOverrideExistingWithLabel = true;
+                    overrideExistingKey = existingKey;
+                    overrideReason = 'label_rodzaj_ssot';
+                }
+            } else if ((String(param.id) === '248811' || normParamName === 'marka') && passport.brandFromLabel && passport.brand) {
+                const labelBrand = isDict ? matchDictionaryOption([passport.brand], param.dictionary) : passport.brand;
+                if (labelBrand && normalizeKey(labelBrand) !== normalizeKey(existingRawVal)) {
+                    shouldOverrideExistingWithLabel = true;
+                    overrideExistingKey = existingKey;
+                    overrideReason = 'label_brand_ssot';
+                }
+            } else if ((normParamName === 'linia' || normParamName === 'nazwa handlowa') && passport.lineFromLabel && passport.line) {
+                const labelLine = isDict ? matchDictionaryOption([passport.line], param.dictionary) : passport.line;
+                if (labelLine && normalizeKey(labelLine) !== normalizeKey(existingRawVal)) {
+                    shouldOverrideExistingWithLabel = true;
+                    overrideExistingKey = existingKey;
+                    overrideReason = 'label_line_ssot';
+                }
+            } else if (normParamName === 'wielkosc' && verifiedLabelSize) {
+                const labelSize = isDict ? matchDictionaryOption([verifiedLabelSize], param.dictionary) : verifiedLabelSize;
+                if (labelSize && normalizeKey(labelSize) !== normalizeKey(existingRawVal)) {
+                    shouldOverrideExistingWithLabel = true;
+                    overrideExistingKey = existingKey;
+                    overrideReason = 'label_size_ssot';
+                }
             } else if ((normParamName === 'liczba pran' || normParamName === 'liczba uzyc') && verifiedLabelYield.count !== null) {
                 const currCount = parseQuantityToUnit(existingRawVal, param.unit || 'szt.', 'integer', { isCount: true });
                 const labelCountStr = String(verifiedLabelYield.count);
@@ -889,7 +988,7 @@ function mapPackagingFeaturesToAllegroSchema({
                     overrideExistingKey = existingKey;
                     overrideReason = `label_yield_ssot:${verifiedLabelYield.source}`;
                 }
-            } else if ((normParamName === 'pojemnosc' || normParamName === 'pojemnosc opakowania') && verifiedLabelCapacitySource) {
+            } else if ((normParamName === 'pojemnosc' || normParamName === 'pojemnosc opakowania' || normParamName === 'pojemnosc ml' || normParamName === 'pojemnosc l') && verifiedLabelCapacitySource) {
                 const labelCap = parseQuantityToUnit(verifiedLabelCapacitySource, param.unit || 'l', param.type || 'float', { isVolume: true, precision: param.restrictions?.precision });
                 const currNorm = normalizeNumericValueForAllegroParam(existingRawVal, param, { enforceBounds: true });
                 if (labelCap && (!currNorm.ok || currNorm.value !== labelCap)) {
@@ -897,7 +996,7 @@ function mapPackagingFeaturesToAllegroSchema({
                     overrideExistingKey = existingKey;
                     overrideReason = 'label_capacity_ssot';
                 }
-            } else if ((normParamName === 'waga' || normParamName === 'waga produktu') && !formInfo.hasAqueousSignal && verifiedLabelWeightSource) {
+            } else if ((normParamName === 'waga' || normParamName === 'waga produktu' || normParamName === 'waga g' || normParamName === 'waga kg') && (passport.weightNetFromLabel || (!formInfo.hasAqueousSignal && verifiedLabelWeightSource))) {
                 const labelW = parseQuantityToUnit(verifiedLabelWeightSource, param.unit || 'kg', param.type || 'float', { isWeight: true, precision: param.restrictions?.precision });
                 const currNorm = normalizeNumericValueForAllegroParam(existingRawVal, param, { enforceBounds: true });
                 if (labelW && (!currNorm.ok || currNorm.value !== labelW)) {
@@ -1041,6 +1140,70 @@ function mapPackagingFeaturesToAllegroSchema({
                     overriddenParams[paramName] = { from: prevVal, to: mergedStr, reason: 'label_traits_merged' };
                     continue;
                 }
+            } else if ((normParamName === 'wlasciwosci' || normParamName === 'dzialanie' || normParamName === 'typ skory' || normParamName === 'typ wlosow') && isDict && skinHairAndEffectsCandidates.length > 0) {
+                const matchedFromLabel = matchDictionaryOption(skinHairAndEffectsCandidates, param.dictionary, { multipleChoices: isMulti });
+                const labelTokens = Array.isArray(matchedFromLabel) ? matchedFromLabel : (matchedFromLabel ? [matchedFromLabel] : []);
+                if (labelTokens.length > 0) {
+                    if (isMulti) {
+                        const existingTokens = String(existingRawVal || '')
+                            .split(/[,;|]/)
+                            .map(s => s.trim())
+                            .filter(Boolean)
+                            .map(tok => matchDictionaryOption([tok], param.dictionary))
+                            .filter(Boolean);
+                        const merged = [];
+                        const seen = new Set();
+                        for (const opt of [...existingTokens, ...labelTokens]) {
+                            const nk = normalizeKey(opt);
+                            if (opt && nk && !seen.has(nk)) {
+                                seen.add(nk);
+                                merged.push(opt);
+                            }
+                        }
+                        const mergedStr = merged.join(', ');
+                        if (mergedStr && normalizeKey(mergedStr) !== normalizeKey(existingRawVal)) {
+                            const prevVal = baseFeatures[existingKey];
+                            if (existingKey !== paramName) delete baseFeatures[existingKey];
+                            baseFeatures[paramName] = mergedStr;
+                            mappedParams[paramName] = mergedStr;
+                            overriddenParams[paramName] = { from: prevVal, to: mergedStr, reason: 'label_effects_skin_synced' };
+                            continue;
+                        }
+                    } else if (normalizeKey(labelTokens[0]) !== normalizeKey(existingRawVal)) {
+                        shouldOverrideExistingWithLabel = true;
+                        overrideExistingKey = existingKey;
+                        overrideReason = 'label_effects_skin_ssot';
+                    }
+                }
+            } else if (normParamName === 'rodzaj prania' && hasExplicitLabelEvidence) {
+                const washCandidates = buildWashTypeCandidates({ usageText: usageTextSources, purposeTextSources, productName });
+                if (washCandidates.length > 0) {
+                    const matchedWash = isDict ? matchDictionaryOption(washCandidates, param.dictionary) : washCandidates[0];
+                    if (matchedWash && normalizeKey(matchedWash) !== normalizeKey(existingRawVal)) {
+                        shouldOverrideExistingWithLabel = true;
+                        overrideExistingKey = existingKey;
+                        overrideReason = 'label_wash_type_ssot';
+                    }
+                }
+            } else if (normParamName === 'zastosowanie do' && hasExplicitLabelEvidence) {
+                const targetCandidates = buildFabricColorTargetCandidates({
+                    officialLabelName,
+                    variantFront,
+                    purposeTextSources,
+                    usageText: usageTextSources,
+                    productName
+                });
+                if (targetCandidates.length > 0) {
+                    const matchedTarget = isDict
+                        ? matchDictionaryOption(targetCandidates, param.dictionary, { multipleChoices: isMulti })
+                        : targetCandidates[0];
+                    const targetStr = Array.isArray(matchedTarget) ? matchedTarget.join(', ') : matchedTarget;
+                    if (targetStr && normalizeKey(targetStr) !== normalizeKey(existingRawVal)) {
+                        shouldOverrideExistingWithLabel = true;
+                        overrideExistingKey = existingKey;
+                        overrideReason = 'label_target_colors_ssot';
+                    }
+                }
             } else if (normParamName.includes('bezpieczny dla skory') && hasSkinHazard && /^(?:tak|true|yes)$/i.test(String(existingRawVal).trim())) {
                 const noOption = isDict ? matchDictionaryOption(['Nie'], param.dictionary) : 'Nie';
                 if (noOption) {
@@ -1104,18 +1267,32 @@ function mapPackagingFeaturesToAllegroSchema({
                 resolvedValue = isDict ? matchDictionaryOption([rawBrand], param.dictionary) : rawBrand;
             }
         } else if (normParamName === 'linia' || normParamName === 'nazwa handlowa') {
-            const lineCand = hintFeatures['Linia'] || product?.brand?.name || rawBrand;
             if (isDict) {
-                resolvedValue = matchDictionaryOption([lineCand, 'inna', 'inny'], param.dictionary);
-            } else if (hintFeatures['Linia']) {
-                resolvedValue = String(hintFeatures['Linia']).trim();
+                resolvedValue = matchDictionaryOption([passport.line, hintFeatures['Linia'], product?.brand?.name, rawBrand, 'inna', 'inny'].filter(Boolean), param.dictionary);
+            } else if (passport.line || hintFeatures['Linia']) {
+                resolvedValue = String(passport.line || hintFeatures['Linia']).trim();
             }
-        } else if (normParamName === 'pojemnosc' || normParamName === 'pojemnosc opakowania') {
+        } else if (normParamName === 'pojemnosc' || normParamName === 'pojemnosc opakowania' || normParamName === 'pojemnosc ml' || normParamName === 'pojemnosc l') {
             const capSource = verifiedLabelCapacitySource || rawCapacityText;
             resolvedValue = parseQuantityToUnit(capSource, param.unit || 'l', param.type || 'float', { isVolume: true, precision: param.restrictions?.precision });
-        } else if (normParamName === 'waga' || normParamName === 'waga produktu') {
-            const weightSource = (!formInfo.hasAqueousSignal && verifiedLabelWeightSource) ? verifiedLabelWeightSource : (rawWeightNetText || rawGrossWeight);
+        } else if (normParamName === 'waga' || normParamName === 'waga produktu' || normParamName === 'waga g' || normParamName === 'waga kg') {
+            const weightSource = (passport.weightNetFromLabel || (!formInfo.hasAqueousSignal && verifiedLabelWeightSource))
+                ? verifiedLabelWeightSource
+                : (rawWeightNetText || rawGrossWeight);
             resolvedValue = parseQuantityToUnit(weightSource, param.unit || 'kg', param.type || 'float', { isWeight: true, precision: param.restrictions?.precision });
+        } else if (normParamName === 'wielkosc') {
+            if (verifiedLabelSize) {
+                resolvedValue = isDict ? matchDictionaryOption([verifiedLabelSize], param.dictionary) : verifiedLabelSize;
+            }
+        } else if (normParamName === 'wlasciwosci' || normParamName === 'dzialanie' || normParamName === 'typ skory' || normParamName === 'typ wlosow') {
+            if (skinHairAndEffectsCandidates.length > 0) {
+                if (isDict) {
+                    const matched = matchDictionaryOption(skinHairAndEffectsCandidates, param.dictionary, { multipleChoices: isMulti });
+                    resolvedValue = Array.isArray(matched) ? matched.join(', ') : matched;
+                } else {
+                    resolvedValue = skinHairAndEffectsCandidates[0];
+                }
+            }
         } else if (String(param.id) === '17448' || normParamName === 'waga produktu z opakowaniem jednostkowym') {
             resolvedValue = parseQuantityToUnit(rawGrossWeight, param.unit || 'kg', param.type || 'float', { isWeight: true, precision: param.restrictions?.precision });
         } else if (normParamName === 'liczba sztuk w opakowaniu' || normParamName === 'liczba sztuk') {
@@ -1174,10 +1351,15 @@ function mapPackagingFeaturesToAllegroSchema({
                 }
             }
         } else if (normParamName === 'rodzaj' || normParamName === 'typ' || normParamName === 'przeznaczenie' || normParamName === 'zastosowanie') {
-            const candList = [
-                ...buildPurposeAndTypeCandidates(purposeTextSources),
-                ...buildPostacCandidates(formInfo, effectivePostacHint, { strictLiquid })
-            ];
+            const candList = normParamName === 'rodzaj'
+                ? [
+                    ...buildPostacCandidates(formInfo, effectivePostacHint, { strictLiquid }),
+                    ...buildPurposeAndTypeCandidates(purposeTextSources)
+                ]
+                : [
+                    ...buildPurposeAndTypeCandidates(purposeTextSources),
+                    ...buildPostacCandidates(formInfo, effectivePostacHint, { strictLiquid })
+                ];
             if (isDict) {
                 const matched = matchDictionaryOption(candList, param.dictionary, { multipleChoices: isMulti });
                 resolvedValue = Array.isArray(matched) ? matched.join(', ') : matched;

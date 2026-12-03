@@ -26,6 +26,7 @@ const {
     extractLabelEvidenceSubsets,
     collectBackLabelImagesFromFeatures
 } = require('./services/label-truth.helpers');
+const { syncBackScanFeaturesIntoTarget, resolveUnifiedPackagingPassport } = require('./services/packaging-ssot.service');
 const gpsrSafetyService = require('./services/gpsr.safety.service');
 const {
     resolveWorkspaceContentProfile,
@@ -1469,59 +1470,40 @@ class Orchestrator {
                             changed = true;
                         }
 
+                        const syncRes = syncBackScanFeaturesIntoTarget({
+                            updatedFeatures,
+                            backFeatures: visionInciRes.pimFeatures || {},
+                            extractionBackRes: visionInciRes,
+                            frontFeatures: this.state.vision_extracted_features || {},
+                            keepLegacyInciAliases: true,
+                            isValidInci: baselinkerExtract.isValidInciValue
+                        });
+                        if (syncRes.appliedKeys.length > 0 || syncRes.removedKeys.length > 0) {
+                            changed = true;
+                        }
                         if (visionInciRes.inci && !hasValidInci) {
                             const vInci = visionInciRes.inci;
                             console.log(`[Orchestrator V2] Vision Extractor odczytał Skład/INCI ze zdjęcia tyłu: ${vInci.substring(0, 80)}...`);
-                            updatedFeatures['Skład/INCI'] = vInci;
                             updatedFeatures['INCI'] = vInci;
                             updatedFeatures['Skład'] = vInci;
                             interimExtracted.inci = { value: vInci, source: 'vision_packshot', matched_key: 'Skład/INCI' };
                             changed = true;
                         }
-
-                        if (visionInciRes.warnings) {
-                            const vWarn = visionInciRes.warnings;
-                            if (!hasValidWarnings || !updatedFeatures['Ostrzeżenia (Etykieta)']) {
-                                console.log(`[Orchestrator V2] Vision Extractor odczytał Ostrzeżenia ze zdjęcia tyłu: ${vWarn.substring(0, 80)}...`);
-                                updatedFeatures['Ostrzeżenia'] = vWarn;
-                                updatedFeatures['Ostrzeżenia (Etykieta)'] = vWarn;
-                                interimExtracted.warnings = { value: vWarn, source: 'vision_packshot', matched_key: 'Ostrzeżenia' };
-                                changed = true;
-                            }
-                        }
-
-                        if (visionInciRes.usageInstructions) {
-                            const vUsage = visionInciRes.usageInstructions;
-                            console.log(`[Orchestrator V2] Vision Extractor odczytał Sposób użycia ze zdjęcia tyłu: ${vUsage.substring(0, 80)}...`);
-                            updatedFeatures['Sposób użycia'] = vUsage;
-                            updatedFeatures['Sposób użycia (Etykieta)'] = vUsage;
-                            interimExtracted.usage = { value: vUsage, source: 'vision_packshot', matched_key: 'Sposób użycia' };
+                        if (visionInciRes.warnings && (!hasValidWarnings || !updatedFeatures['Ostrzeżenia (Etykieta)'])) {
+                            console.log(`[Orchestrator V2] Vision Extractor odczytał Ostrzeżenia ze zdjęcia tyłu: ${visionInciRes.warnings.substring(0, 80)}...`);
+                            interimExtracted.warnings = { value: visionInciRes.warnings, source: 'vision_packshot', matched_key: 'Ostrzeżenia' };
                             changed = true;
                         }
-
+                        if (visionInciRes.usageInstructions) {
+                            console.log(`[Orchestrator V2] Vision Extractor odczytał Sposób użycia ze zdjęcia tyłu: ${visionInciRes.usageInstructions.substring(0, 80)}...`);
+                            interimExtracted.usage = { value: visionInciRes.usageInstructions, source: 'vision_packshot', matched_key: 'Sposób użycia' };
+                            changed = true;
+                        }
+                        if (syncRes.copiedCapacity) {
+                            interimExtracted.capacity = { value: syncRes.copiedCapacity, source: 'packaging_ssot', matched_key: 'Pojemność / Waga (Etykieta)' };
+                            changed = true;
+                        }
                         if (visionInciRes.pimFeatures) {
-                            const backSyncKeys = [
-                                'Przeznaczenie (Etykieta)',
-                                'Wyróżniki / Certyfikaty (Etykieta)',
-                                'Producent',
-                                'Kraj pochodzenia (Etykieta)',
-                                'Opakowanie (Etykieta)',
-                                'Liczba sztuk (Etykieta)',
-                                'pH (Etykieta)',
-                                'Piktogramy CLP (Etykieta)',
-                                'Nazwa produktu (Kontretykieta)',
-                                'Pojemność nakrętki (Etykieta)',
-                                'Postać (Etykieta)',
-                                'Sposób użycia (Etykieta)',
-                                'Ostrzeżenia (Etykieta)',
-                                'Ostrzeżenie OCR (Etykieta)'
-                            ];
-                            for (const bk of backSyncKeys) {
-                                if (visionInciRes.pimFeatures[bk]) {
-                                    updatedFeatures[bk] = visionInciRes.pimFeatures[bk];
-                                    changed = true;
-                                }
-                            }
                             if (visionInciRes.ocrDiagnostics && !visionInciRes.ocrDiagnostics.ocrQualityWarning && updatedFeatures['Ostrzeżenie OCR (Etykieta)']) {
                                 delete updatedFeatures['Ostrzeżenie OCR (Etykieta)'];
                                 changed = true;
@@ -1672,25 +1654,19 @@ class Orchestrator {
                         if (standaloneBackImg && !updatedFeatures['Zdjęcie tyłu opakowania']) {
                             updatedFeatures['Zdjęcie tyłu opakowania'] = standaloneBackImg;
                         }
+                        syncBackScanFeaturesIntoTarget({
+                            updatedFeatures,
+                            backFeatures: visionInciRes.pimFeatures || {},
+                            extractionBackRes: visionInciRes,
+                            frontFeatures: this.state.vision_extracted_features || {},
+                            keepLegacyInciAliases: true,
+                            isValidInci: baselinkerExtract.isValidInciValue
+                        });
                         if (visionInciRes.inci && !hasVInci) {
-                            updatedFeatures['Skład/INCI'] = visionInciRes.inci;
                             updatedFeatures['INCI'] = visionInciRes.inci;
                             updatedFeatures['Skład'] = visionInciRes.inci;
                         }
-                        if (visionInciRes.warnings && (!hasVWarn || !updatedFeatures['Ostrzeżenia (Etykieta)'])) {
-                            updatedFeatures['Ostrzeżenia'] = visionInciRes.warnings;
-                            updatedFeatures['Ostrzeżenia (Etykieta)'] = visionInciRes.warnings;
-                        }
-                        if (visionInciRes.usageInstructions) {
-                            updatedFeatures['Sposób użycia'] = visionInciRes.usageInstructions;
-                            updatedFeatures['Sposób użycia (Etykieta)'] = visionInciRes.usageInstructions;
-                        }
                         if (visionInciRes.pimFeatures) {
-                            for (const bk of ['Piktogramy CLP (Etykieta)', 'Nazwa produktu (Kontretykieta)', 'Przeznaczenie (Etykieta)', 'Wyróżniki / Certyfikaty (Etykieta)', 'Pojemność nakrętki (Etykieta)', 'Postać (Etykieta)', 'Ostrzeżenie OCR (Etykieta)']) {
-                                if (visionInciRes.pimFeatures[bk]) {
-                                    updatedFeatures[bk] = visionInciRes.pimFeatures[bk];
-                                }
-                            }
                             if (visionInciRes.ocrDiagnostics && !visionInciRes.ocrDiagnostics.ocrQualityWarning && updatedFeatures['Ostrzeżenie OCR (Etykieta)']) {
                                 delete updatedFeatures['Ostrzeżenie OCR (Etykieta)'];
                             }
@@ -1798,6 +1774,24 @@ class Orchestrator {
         };
 
         const extracted = baselinkerExtract.extractFromFeatures(product);
+        const finalPassport = resolveUnifiedPackagingPassport(product?.text_fields?.features || {}, {
+            extracted,
+            categoryName: product?.category?.name || ''
+        });
+        if (finalPassport.capacityFromLabel && finalPassport.capacityRaw) {
+            extracted.capacity = {
+                value: finalPassport.capacityRaw,
+                source: 'packaging_ssot',
+                matched_key: 'Pojemność / Waga'
+            };
+        }
+        if (finalPassport.brandFromLabel && finalPassport.brand) {
+            extracted.brand = {
+                value: finalPassport.brand,
+                source: 'packaging_ssot',
+                matched_key: 'Marka (Etykieta)'
+            };
+        }
         const descResult = baselinkerExtract.extractResponsiblePersonFromDescription(product?.text_fields?.description);
         const brandName = extracted.brand?.value || product?.brand?.name || '';
         const productName = product?.text_fields?.name || '';

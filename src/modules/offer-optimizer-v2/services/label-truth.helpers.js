@@ -4,11 +4,18 @@
  * w celu całkowitego wyeliminowania cykli require().
  */
 
+const { PACKAGING_BACK_SYNC_KEYS } = require('./packaging-ssot.service');
+
 const CANONICAL_ACRONYMS = new Set(['wc', 'uv', 'spf', 'ph', 'led', 'xxl', 'xl', 'bio', 'eco', '3d']);
 const POLISH_CONNECTOR_WORDS = new Set(['w', 'z', 'i', 'do', 'na', 'po', 'za', 'od', 'ze', 'we', 'di', 'e', 'o', 'u']);
 
 function isNoRinseFormula({ productName = '', visionFeatures = {}, features = {}, usage = '' } = {}) {
-    if (visionFeatures?.['Bez spłukiwania (Etykieta Front)'] === 'Tak' || features?.['Bez spłukiwania (Etykieta Front)'] === 'Tak') {
+    if (
+        visionFeatures?.['Bez spłukiwania (Etykieta Front)'] === 'Tak' ||
+        features?.['Bez spłukiwania (Etykieta Front)'] === 'Tak' ||
+        features?.['Sposób spłukiwania (Etykieta)'] === 'Bez spłukiwania' ||
+        features?.['Bez spłukiwania (Etykieta)'] === 'Tak'
+    ) {
         return true;
     }
     const sources = [
@@ -837,6 +844,12 @@ function extractLabelEvidenceSubsets(features = {}, explicitFront = {}, explicit
     if (hasBackMarkers && feats['Skład/INCI']) {
         visionBack['Skład/INCI'] = feats['Skład/INCI'];
     }
+    if (hasBackMarkers && feats['Producent']) {
+        visionBack['Producent'] = feats['Producent'];
+    }
+    if (hasBackMarkers && feats['Kraj pochodzenia']) {
+        visionBack['Kraj pochodzenia'] = feats['Kraj pochodzenia'];
+    }
 
     for (const [k, v] of Object.entries(expFront)) {
         if (v !== undefined && v !== null && String(v).trim() !== '') {
@@ -955,6 +968,7 @@ function mergeFeaturesWithLabelPrecedence(existingFeatures = {}, incomingExterna
 }
 
 const FRONT_PROTECTED_BACK_KEYS = new Set([
+    ...PACKAGING_BACK_SYNC_KEYS,
     'Skład/INCI',
     'INCI',
     'Skład',
@@ -1022,7 +1036,6 @@ function mergeFrontScanFeaturesSafely(existingFeatures = {}, frontFeatures = {})
 
     for (const [fk, rawVal] of Object.entries(fFeats)) {
         if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') continue;
-        if (FRONT_PROTECTED_BACK_KEYS.has(fk)) continue;
 
         if (fk === 'Postać (Etykieta)') {
             updated['Postać (Front)'] = rawVal;
@@ -1033,6 +1046,8 @@ function mergeFrontScanFeaturesSafely(existingFeatures = {}, frontFeatures = {})
             }
             continue;
         }
+
+        if (FRONT_PROTECTED_BACK_KEYS.has(fk) && !/\(Front\)$/i.test(fk)) continue;
 
         if (fk === 'Postać') {
             if (!updated['Postać'] || String(updated['Postać']).trim() === '') {
@@ -1100,6 +1115,7 @@ module.exports = {
     mergeFeaturesWithLabelPrecedence,
     sanitizeClientCurrentFeatures,
     mergeFrontScanFeaturesSafely,
+    FRONT_PROTECTED_BACK_KEYS,
     FRONT_LABEL_IMAGE_KEY,
     BACK_LABEL_IMAGE_KEYS,
     BACK_LABEL_LEGACY_ALIAS_KEYS,

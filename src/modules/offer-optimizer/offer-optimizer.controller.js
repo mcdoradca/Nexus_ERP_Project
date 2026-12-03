@@ -16,6 +16,7 @@ const {
     isInternalLabelImageKey,
     collectBackLabelImagesFromFeatures
 } = require('../offer-optimizer-v2/services/label-truth.helpers');
+const { syncBackScanFeaturesIntoTarget } = require('../offer-optimizer-v2/services/packaging-ssot.service');
 const { stripRawInciFooterFromSection3 } = require('../offer-optimizer-v2/normalization');
 const googleSuggestFaqService = require('../offer-optimizer-v2/services/google-suggest-faq.service');
 const titleOptimizer = require('../offer-optimizer-v2/services/title-optimizer.service');
@@ -1720,43 +1721,15 @@ async function runUnifiedLabelExtraction(req, {
             backFound = true;
             backFeatures = { ...(extractionBackRes.pimFeatures || {}) };
 
-            if (extractionBackRes.inci && baselinkerExtract.isValidInciValue(extractionBackRes.inci)) {
-                updatedFeatures['Skład/INCI'] = extractionBackRes.inci;
-                delete updatedFeatures['INCI'];
-                delete updatedFeatures['Skład'];
-                removedKeysSet.add('INCI');
-                removedKeysSet.add('Skład');
-            }
-            if (extractionBackRes.warnings) {
-                updatedFeatures['Ostrzeżenia'] = extractionBackRes.warnings;
-                updatedFeatures['Ostrzeżenia (Etykieta)'] = extractionBackRes.warnings;
-            }
-            if (extractionBackRes.usageInstructions) {
-                updatedFeatures['Sposób użycia'] = extractionBackRes.usageInstructions;
-                updatedFeatures['Sposób użycia (Etykieta)'] = extractionBackRes.usageInstructions;
-            }
-            const copyBackKeys = [
-                'Przeznaczenie (Etykieta)',
-                'Wyróżniki / Certyfikaty (Etykieta)',
-                'Producent',
-                'Kraj pochodzenia (Etykieta)',
-                'Opakowanie (Etykieta)',
-                'Liczba sztuk (Etykieta)',
-                'Liczba prań (Etykieta)',
-                'pH (Etykieta)',
-                'Piktogramy CLP (Etykieta)',
-                'Nazwa produktu (Kontretykieta)',
-                'Pojemność nakrętki (Etykieta)',
-                'Postać (Etykieta)',
-                'Sposób użycia (Etykieta)',
-                'Ostrzeżenia (Etykieta)',
-                'Ostrzeżenie OCR (Etykieta)'
-            ];
-            for (const k of copyBackKeys) {
-                if (backFeatures[k]) {
-                    updatedFeatures[k] = backFeatures[k];
-                }
-            }
+            syncBackScanFeaturesIntoTarget({
+                updatedFeatures,
+                backFeatures,
+                extractionBackRes,
+                frontFeatures,
+                removedKeysSet,
+                keepLegacyInciAliases: false,
+                isValidInci: baselinkerExtract.isValidInciValue
+            });
 
             if (extractionBackRes.ocrDiagnostics && !extractionBackRes.ocrDiagnostics.ocrQualityWarning) {
                 delete updatedFeatures['Ostrzeżenie OCR (Etykieta)'];
@@ -1777,6 +1750,18 @@ async function runUnifiedLabelExtraction(req, {
         }
     }
 
+    if (frontFound && !backFound) {
+        syncBackScanFeaturesIntoTarget({
+            updatedFeatures,
+            backFeatures: {},
+            extractionBackRes: null,
+            frontFeatures,
+            removedKeysSet,
+            keepLegacyInciAliases: false,
+            isValidInci: baselinkerExtract.isValidInciValue
+        });
+    }
+
     const resolvedForm = resolveLabelPhysicalForm({
         visionFeatures: { ...frontFeatures, ...backFeatures },
         features: updatedFeatures,
@@ -1786,7 +1771,9 @@ async function runUnifiedLabelExtraction(req, {
         updatedFeatures['Postać'] = resolvedForm.canonicalForm;
     }
 
-    if (frontFound && !frontFeatures['Zapach'] && updatedFeatures['Zapach']) {
+    if (backFeatures['Zapach (Etykieta)'] && !frontFeatures['Zapach']) {
+        updatedFeatures['Zapach'] = backFeatures['Zapach (Etykieta)'];
+    } else if (frontFound && !frontFeatures['Zapach'] && updatedFeatures['Zapach']) {
         const scentCheck = sanitizeScentValue(updatedFeatures['Zapach']);
         if (!scentCheck.valid) {
             delete updatedFeatures['Zapach'];
@@ -1887,11 +1874,13 @@ async function runUnifiedLabelExtraction(req, {
         ...Object.keys(frontFeatures || {}),
         ...(frontFeatures?.['Postać (Etykieta)'] ? ['Postać (Front)'] : []),
         ...Object.keys(backFeatures || {}),
+        ...(backFeatures?.['Pojemność / Waga (Etykieta)'] && updatedFeatures['Pojemność / Waga'] ? ['Pojemność / Waga'] : []),
+        ...(backFeatures?.['Zapach (Etykieta)'] && updatedFeatures['Zapach'] ? ['Zapach'] : []),
         ...Object.keys(autoMappedParams || {}),
         ...(resolvedForm.isVerifiedFromLabel ? ['Postać'] : []),
-        ...(extractionBackRes?.inci ? ['Skład/INCI'] : []),
-        ...(extractionBackRes?.warnings ? ['Ostrzeżenia', 'Ostrzeżenia (Etykieta)'] : []),
-        ...(extractionBackRes?.usageInstructions ? ['Sposób użycia', 'Sposób użycia (Etykieta)'] : []),
+        ...(updatedFeatures['Skład/INCI'] && (extractionBackRes?.inci || frontFeatures?.['Skład/INCI (Front)']) ? ['Skład/INCI'] : []),
+        ...(updatedFeatures['Ostrzeżenia'] && (extractionBackRes?.warnings || frontFeatures?.['Ostrzeżenia (Front)']) ? ['Ostrzeżenia', 'Ostrzeżenia (Etykieta)'] : []),
+        ...(updatedFeatures['Sposób użycia'] && (extractionBackRes?.usageInstructions || frontFeatures?.['Sposób użycia (Front)']) ? ['Sposób użycia', 'Sposób użycia (Etykieta)'] : []),
         ...(backFound && updatedFeatures['Wydajność'] ? ['Wydajność'] : []),
         ...(typeof frontImageUrl === 'string' && frontImageUrl.trim() ? ['Zdjęcie frontu opakowania'] : []),
         ...(normalizedMode !== 'front' ? touchedBackSlotKeys : []),
