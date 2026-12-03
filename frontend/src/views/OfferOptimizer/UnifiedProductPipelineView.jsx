@@ -2854,6 +2854,11 @@ export const UnifiedProductPipelineView = ({
                                                                 <span className="text-[9px] font-mono opacity-80">{labelOcrDiagnostics.sourceWidth}×{labelOcrDiagnostics.sourceHeight}px</span>
                                                              )}
                                                           </div>
+                                                          {labelOcrDiagnostics.cylindricalStitch?.detected && (
+                                                             <div className="mt-1 text-[9px] font-semibold text-indigo-700">
+                                                                Panorama cylindryczna: złożono {labelOcrDiagnostics.cylindricalStitch.imagesStitched} ujęcia ({labelOcrDiagnostics.cylindricalStitch.panoramaWidth}×{labelOcrDiagnostics.cylindricalStitch.panoramaHeight}px, ZNCC {labelOcrDiagnostics.cylindricalStitch.confidence})
+                                                             </div>
+                                                          )}
                                                           {labelOcrDiagnostics.ocrQualityWarning && (
                                                              <div className="mt-1 font-medium text-amber-900">{labelOcrDiagnostics.ocrQualityWarning}</div>
                                                           )}

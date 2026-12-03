@@ -5,6 +5,7 @@ const aiWrapper = require('./ai.wrapper.js');
 const baselinkerExtract = require('./baselinker.extract.js');
 const { normalizeInciToLegalEnglish } = require('./normalization.js');
 const { sanitizeLabelHighlights, sanitizeAllegroMarketingText } = require('./services/allegro-compliance.policy');
+const { stitchCylindricalLabelImages } = require('./services/cylindrical-label-stitcher.service');
 const {
     isGenericCategoryWordNotLine,
     isFabricSoftenerProduct,
@@ -218,8 +219,8 @@ async function prepareBackLabelImageSet(buffer, mimeType = 'image/jpeg') {
             // Obraz bez jednolitych marginesów
         }
 
-        const cropLeft = Math.max(0, Math.floor(workW * 0.04));
-        const cropWidth = Math.max(100, Math.min(workW - cropLeft, Math.ceil(workW * 0.92)));
+        const cropLeft = 0;
+        const cropWidth = workW;
 
         let mainLabelCrop = null;
         try {
@@ -634,6 +635,7 @@ ZASADY ANALIZY (DOKTRYNA ZAMKNIĘTEGO ŚWIATA – ZERO ZGADYWANIA):
    - Ustaw: "has_back_label": false
    - Ustaw: "inci": null, "raw_composition_text": null, "warnings": null, "usage_instructions": null
    - Jeśli otrzymasz kilka zdjęć różnych ścianek opakowania (np. tył oraz bok 1 i bok 2 kartonu), przeanalizuj WSZYSTKIE zdjęcia łącznie i połącz odnalezione na różnych ściankach informacje (np. skład z boku 1, tabelę dozowania z tyłu, ostrzeżenia CLP i dane producenta z boku 2) w jeden spójny, pozbawiony duplikatów wynik JSON.
+   - ETYKIETA CYLINDRYCZNA / ZDJĘCIE PANORAMICZNE: Jeśli w pakiecie załączono obraz oznaczony jako "ZDJĘCIE PANORAMICZNE" lub "ZBLIŻENIE PANORAMICZNE" (płaskie rozwinięcie okrągłej puszki lub butelki złożone z kilku ujęć), traktuj go jako główne, ciągłe źródło pełnych wierszy tekstu (zwłaszcza długich akapitów INGREDIENTS / Composizione chimica, AVVERTENZE / CLP, sposobu użycia i danych producenta), a oryginalne kadry wykorzystuj do weryfikacji liter na łączeniu. Odczytuj również napisy obrócone pionowo o 90° wzdłuż krawędzi etykiety (np. "Made in Italy", "TESTATO DERMATOLOGICAMENTE", kody recyklingu ALU 41 / PP 5).
 
 2. EKSTRAKCJA SKŁADU ("inci" oraz "raw_composition_text"):
    - Jeśli na zdjęciu widoczny jest skład (kosmetyczne INCI, skład detergentu wg WE 648/2004 lub lista substancji niebezpiecznych CLP):
@@ -1021,6 +1023,7 @@ function buildBackPackParsedOutput(result, {
         isLowResolution: Boolean(prepared?.isLowResolution),
         imagesAnalyzedCount: prepared?.imagesAnalyzedCount || 1,
         ...(Array.isArray(prepared?.sideResolutions) ? { sideResolutions: prepared.sideResolutions } : {}),
+        ...(prepared?.cylindricalStitch ? { cylindricalStitch: prepared.cylindricalStitch } : {}),
         dosageMathValid: finalMathCheck.valid,
         dosageMathReason: finalMathCheck.reason || null,
         ocrQualityWarning
@@ -1156,8 +1159,36 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                 const anyLowResolution = preparedSides.some(p => p.isLowResolution);
                 const sideResolutions = preparedSides.map(p => ({ width: p.width, height: p.height }));
 
-                const flashImages = capMultimodalImagePayload(fullImages, dosageCrops);
-                const backPromptText = `Przeanalizuj łącznie wszystkie ${fetchedSides.length} załączone ścianki tyłu i boków opakowania (EAN: ${ean || 'N/A'}) i połącz odczytane dane w jeden spójny wynik JSON zgodnie z instrukcjami systemowymi.${frontContextNote}`;
+                let stitchRes = null;
+                let cylindricalStitchDiag = null;
+                try {
+                    stitchRes = await stitchCylindricalLabelImages(fetchedSides);
+                    if (stitchRes?.stitched === true) {
+                        cylindricalStitchDiag = {
+                            detected: true,
+                            imagesStitched: stitchRes.imagesStitched,
+                            order: stitchRes.order,
+                            confidence: stitchRes.confidence,
+                            minLinkScore: stitchRes.minLinkScore,
+                            panoramaWidth: stitchRes.panoramaWidth,
+                            panoramaHeight: stitchRes.panoramaHeight,
+                            durationMs: stitchRes.durationMs
+                        };
+                        onLog(`[VISION BACK-PACK OCR] Wykryto etykietę cylindryczną — złożono panoramę z ${stitchRes.imagesStitched} ujęć (kolejność: [${stitchRes.order.join('->')}], ZNCC: ${stitchRes.confidence}, ${stitchRes.panoramaWidth}x${stitchRes.panoramaHeight} px, ${stitchRes.durationMs} ms).`);
+                    }
+                } catch (stitchErr) {
+                    onLog(`[VISION BACK-PACK OCR OSTRZEŻENIE] Nie udało się złożyć panoramy cylindrycznej (${stitchErr.message}). Kontynuuję na oryginalnych kadrach.`);
+                    stitchRes = null;
+                    cylindricalStitchDiag = null;
+                }
+
+                const flashImages = stitchRes?.stitched
+                    ? capMultimodalImagePayload([stitchRes.panoramaImage, stitchRes.panoramaLowerZoom, ...fullImages], [])
+                    : capMultimodalImagePayload(fullImages, dosageCrops);
+                const cylinderPromptNote = stitchRes?.stitched
+                    ? `\nUWAGA GEOMETRIA CYLINDRYCZNA: Pierwsze 2 obrazy to rozwinięta płaska panorama oraz powiększona strefa dolna złożone z ${stitchRes.imagesStitched} obróconych ujęć puszki/butelki (kolejność [${stitchRes.order.join('->')}]), a kolejne to oryginalne kadry do weryfikacji.`
+                    : '';
+                const backPromptText = `Przeanalizuj łącznie wszystkie ${fetchedSides.length} załączone ścianki tyłu i boków opakowania (EAN: ${ean || 'N/A'}) i połącz odczytane dane w jeden spójny wynik JSON zgodnie z instrukcjami systemowymi.${cylinderPromptNote}${frontContextNote}`;
 
                 let { result, usage } = await aiWrapper.callAgentWithTelemetry({
                     agentId: '0',
@@ -1181,7 +1212,17 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                 if (result && escalationReasons.length > 0 && options.disableProEscalation !== true) {
                     onLog(`[VISION BACK-PACK OCR] Wykryto niejednoznaczny odczyt na zestawie ${fetchedSides.length} ścianek (${escalationReasons.join('; ')}). Auto-eskalacja na gemini-3.1-pro-preview (MEDIA_RESOLUTION_HIGH)...`);
                     try {
-                        const proImages = capMultimodalImagePayload(fullImages, [...dosageCrops, ...mainCrops]);
+                        const proImages = stitchRes?.stitched
+                            ? capMultimodalImagePayload(
+                                [
+                                    stitchRes.panoramaImage,
+                                    stitchRes.panoramaLowerZoom,
+                                    ...(stitchRes.panoramaUpperZoom ? [stitchRes.panoramaUpperZoom] : []),
+                                    ...fullImages
+                                ],
+                                dosageCrops
+                            )
+                            : capMultimodalImagePayload(fullImages, [...dosageCrops, ...mainCrops]);
                         const proRes = await aiWrapper.callAgentWithTelemetry({
                             agentId: '0_pro',
                             systemInstruction: BACK_PACK_INCI_PROMPT,
@@ -1208,7 +1249,8 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                             height: minResSide?.height ?? null,
                             isLowResolution: anyLowResolution,
                             imagesAnalyzedCount: fetchedSides.length,
-                            sideResolutions
+                            sideResolutions,
+                            cylindricalStitch: cylindricalStitchDiag
                         },
                         label: ` (${fetchedSides.length} ścianki)`,
                         isSoftenerFromFront,
@@ -1249,6 +1291,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                             imageUrls: fetchedSides.map(s => s.url),
                             capturedImage: capturedImages[0],
                             capturedImages,
+                            stitchedPanorama: stitchRes?.stitched ? stitchRes.panoramaImage : null,
                             usage
                         };
                     }

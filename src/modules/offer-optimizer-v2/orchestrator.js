@@ -941,6 +941,7 @@ class Orchestrator {
         this._frontImageAsset = null;
         this._backImageAsset = null;
         this._backImageAssets = [];
+        this._stitchedBackPanorama = null;
         this.state = {
             pipeline_id: wsTag ? `PL-${wsTag}-${gtin}-${Date.now()}` : `PL-${gtin}-${Date.now()}`,
             timestamp_utc: new Date().toISOString(),
@@ -991,6 +992,13 @@ class Orchestrator {
                 label: 'ZDJĘCIE FRONTU OPAKOWANIA (ŹRÓDŁO PRAWDY)',
                 mimeType: this._frontImageAsset.mimeType || 'image/jpeg',
                 base64: this._frontImageAsset.base64
+            });
+        }
+        if (this._stitchedBackPanorama?.base64) {
+            auditImages.push({
+                label: 'ZDJĘCIE PANORAMICZNE KONTRETYKIETY (ROZWINIĘTA ETYKIETA CYLINDRYCZNA — SKŁAD, CLP, SPOSÓB UŻYCIA)',
+                mimeType: this._stitchedBackPanorama.mimeType || 'image/jpeg',
+                base64: this._stitchedBackPanorama.base64
             });
         }
         if (Array.isArray(this._backImageAssets) && this._backImageAssets.length > 0) {
@@ -1447,6 +1455,7 @@ class Orchestrator {
                         this._backImageAsset = visionInciRes.capturedImage;
                         this._backImageAssets = [visionInciRes.capturedImage];
                     }
+                    this._stitchedBackPanorama = visionInciRes?.stitchedPanorama?.base64 ? visionInciRes.stitchedPanorama : null;
 
                     if (visionInciRes && visionInciRes.found) {
                         this.state.vision_back_features = visionInciRes.pimFeatures || {};
@@ -1654,6 +1663,7 @@ class Orchestrator {
                         this._backImageAsset = visionInciRes.capturedImage;
                         this._backImageAssets = [visionInciRes.capturedImage];
                     }
+                    this._stitchedBackPanorama = visionInciRes?.stitchedPanorama?.base64 ? visionInciRes.stitchedPanorama : null;
                     if (visionInciRes && visionInciRes.found) {
                         this.state.vision_back_features = visionInciRes.pimFeatures || {};
                         if (!product) product = { text_fields: {} };
