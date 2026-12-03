@@ -7,6 +7,10 @@ const {
     sanitizeScentValue,
     extractVerifiedLabelYield
 } = require('./label-truth.helpers');
+const {
+    analyzeInciForAllegroParams,
+    filterContradictoryFreeFromTokens
+} = require('./inci-allegro-analyzer.service');
 
 function normalizeKey(str = '') {
     return String(str || '')
@@ -398,40 +402,6 @@ function parseQuantityToUnit(rawValue, targetUnit = '', paramType = 'float', opt
         { enforceBounds: false }
     );
     return formatted.ok ? formatted.value : null;
-}
-
-function extractFreeFromDeclarations(textSources = '', inciText = '') {
-    const src = String(textSources || '').toLowerCase();
-    const inciLower = String(inciText || '').toLowerCase();
-    if (!src.trim()) return [];
-
-    const rules = [
-        { regex: /\b(?:bez\s+chloru|nie\s+zawiera\s+chloru|senza\s+cloro|chlorine\s*-?\s*free)\b/i, option: 'bez chloru', inciGuard: /(?:sodium\s+hypochlorite|troclosene|hypochlorite|chlorine)/i },
-        { regex: /\b(?:bez\s+fosforan[oó]w|senza\s+fosfati|phosphate\s*-?\s*free)\b/i, option: 'bez fosforanów', inciGuard: /(?:phosphate|phosphonates)/i },
-        { regex: /\b(?:bez\s+amoniaku|senza\s+ammoniaca|ammonia\s*-?\s*free)\b/i, option: 'bez amoniaku', inciGuard: /\b(?:ammonia|ammonium\s+hydroxide)\b/i },
-        { regex: /\b(?:bez\s+paraben[oó]w|paraben\s*-?\s*free|senza\s+parabeni)\b/i, option: 'parabenów', inciGuard: /paraben\b/i },
-        { regex: /\b(?:bez\s+silikon[oó]w|silicone\s*-?\s*free|senza\s+siliconi)\b/i, option: 'silikonów', inciGuard: /(?:dimethicone|cyclopentasiloxane|amodimethicone|siloxane)/i },
-        { regex: /\b(?:bez\s+parafiny|senza\s+paraffina|paraffin\s*-?\s*free)\b/i, option: 'parafiny', inciGuard: /paraffinum/i },
-        { regex: /\b(?:bez\s+olej[oó]w\s+mineralnych|mineral\s+oil\s*-?\s*free)\b/i, option: 'olejów mineralnych', inciGuard: /paraffinum\s+liquidum/i },
-        { regex: /\b(?:bez\s+alkoholu|alcohol\s*-?\s*free|senza\s+alcool|0%\s+alkoholu)\b/i, option: 'alkoholu', inciGuard: /(?:^|,\s*)(?:alcohol|alcohol\s+denat\.?|isopropyl\s+alcohol)\b/i },
-        { regex: /\b(?:bez\s+soli\s+aluminium|bez\s+aluminium|aluminium\s*-?\s*free|0%\s+aluminium)\b/i, option: 'aluminium', inciGuard: /aluminum\s+(?:chlorohydrate|zirconium|sesquichlorohydrate)/i },
-        { regex: /\b(?:bez\s+barwnik[oó]w|dye\s*-?\s*free|senza\s+coloranti)\b/i, option: 'barwników', inciGuard: /\bCI\s*\d{4,6}\b/i },
-        { regex: /\b(?:bez\s+sles)\b/i, option: 'SLES', inciGuard: /sodium\s+laureth\s+sulfate/i },
-        { regex: /\b(?:bez\s+sls)\b/i, option: 'SLS', inciGuard: /sodium\s+lauryl\s+sulfate/i },
-        { regex: /\b(?:bez\s+peg|peg\s*-?\s*free)\b/i, option: 'PEG', inciGuard: /\bPEG-\d+/i },
-        { regex: /\b(?:bez\s+kompozycji\s+zapachowej|bezzapachow[yae]|fragrance\s*-?\s*free|senza\s+profumo)\b/i, option: 'substancji zapachowych', inciGuard: /\b(?:parfum|fragrance)\b/i },
-        { regex: /\b(?:bez\s+mydła|soap\s*-?\s*free|senza\s+sapone)\b/i, option: 'mydła', inciGuard: /(?:sodium\s+cocoate|potassium\s+cocoate|sodium\s+tallowate)/i },
-        { regex: /\b(?:bez\s+fluoru|fluoride\s*-?\s*free|senza\s+fluoro)\b/i, option: 'bez fluoru', inciGuard: /fluoride/i },
-        { regex: /\b(?:wegańsk[aie]|vegan|bez\s+składników\s+pochodzenia\s+zwierzęcego)\b/i, option: 'składników pochodzenia zwierzęcego', inciGuard: /(?:cera\s+alba|lanolin|mel\b|collagen)/i }
-    ];
-
-    const hits = [];
-    for (const r of rules) {
-        if (r.regex.test(src) && (!inciLower || !r.inciGuard.test(inciLower))) {
-            hits.push(r.option);
-        }
-    }
-    return hits;
 }
 
 function buildPostacCandidates(formInfo, rawPostac = '', options = {}) {
@@ -834,6 +804,14 @@ function mapPackagingFeaturesToAllegroSchema({
         hintFeatures['Przeznaczenie']
     ].filter(Boolean).join(' ');
 
+    const categoryName = String(hintFeatures['Kategoria'] || product?.category?.name || '').trim();
+    const inciAnalysis = analyzeInciForAllegroParams({
+        inciText,
+        labelClaimsText,
+        productName,
+        categoryName
+    });
+
     const traitCandidates = buildCechyDodatkoweCandidates({
         productName,
         officialLabelName,
@@ -844,6 +822,11 @@ function mapPackagingFeaturesToAllegroSchema({
         dispenser: verifiedLabelDispenser || hintFeatures['Dozownik'] || '',
         formInfo
     });
+    for (const cechOpt of inciAnalysis.freeFromCechyOptions) {
+        if (cechOpt && !traitCandidates.some(t => normalizeKey(t) === normalizeKey(cechOpt))) {
+            traitCandidates.push(cechOpt);
+        }
+    }
 
     const hasSkinHazard = hasSkinOrCorrosiveClpHazard({
         warningsText: [
@@ -980,14 +963,60 @@ function mapPackagingFeaturesToAllegroSchema({
                         continue;
                     }
                 }
-            } else if (normParamName === 'cechy dodatkowe' && isDict && isMulti && traitCandidates.length > 0) {
-                const existingValidTokens = String(existingRawVal || '')
+            } else if (normParamName === 'produkt nie zawiera' && isDict && isMulti) {
+                const rawTokens = String(existingRawVal || '')
                     .split(/[,;|]/)
                     .map(s => s.trim())
                     .filter(Boolean)
                     .map(tok => matchDictionaryOption([tok], param.dictionary))
                     .filter(Boolean);
-                const labelMatched = matchDictionaryOption(traitCandidates, param.dictionary, { multipleChoices: true }) || [];
+                const safeExistingTokens = filterContradictoryFreeFromTokens(rawTokens, {
+                    inciText,
+                    labelClaimsText,
+                    productName,
+                    categoryName
+                });
+                const inciMatched = inciAnalysis.freeFromOptions.length > 0
+                    ? (matchDictionaryOption(inciAnalysis.freeFromOptions, param.dictionary, { multipleChoices: true }) || [])
+                    : [];
+                const mergedList = [];
+                const seenOpt = new Set();
+                for (const opt of [...safeExistingTokens, ...(Array.isArray(inciMatched) ? inciMatched : [inciMatched])]) {
+                    const normOpt = normalizeKey(opt);
+                    if (opt && normOpt && normOpt !== 'nie dotyczy' && !seenOpt.has(normOpt)) {
+                        seenOpt.add(normOpt);
+                        mergedList.push(opt);
+                    }
+                }
+                if (mergedList.length === 0) {
+                    delete baseFeatures[existingKey];
+                    if (existingKey !== paramName) delete baseFeatures[paramName];
+                    cleanedInvalidParams.push(paramName);
+                    continue;
+                }
+                const mergedStr = mergedList.join(', ');
+                if (normalizeKey(mergedStr) !== normalizeKey(existingRawVal) || existingKey !== paramName) {
+                    const prevVal = baseFeatures[existingKey];
+                    if (existingKey !== paramName) delete baseFeatures[existingKey];
+                    baseFeatures[paramName] = mergedStr;
+                    mappedParams[paramName] = mergedStr;
+                    overriddenParams[paramName] = { from: prevVal, to: mergedStr, reason: 'inci_free_from_synced' };
+                    continue;
+                }
+            } else if (normParamName === 'cechy dodatkowe' && isDict && isMulti && (traitCandidates.length > 0 || inciAnalysis.blockedFreeFromOptions.size > 0)) {
+                const existingValidTokens = String(existingRawVal || '')
+                    .split(/[,;|]/)
+                    .map(s => s.trim())
+                    .filter(Boolean)
+                    .map(tok => matchDictionaryOption([tok], param.dictionary))
+                    .filter(opt => {
+                        if (!opt) return false;
+                        const normOpt = normalizeKey(opt);
+                        return normOpt && normOpt !== 'brak' && !inciAnalysis.blockedFreeFromOptions.has(normOpt);
+                    });
+                const labelMatched = traitCandidates.length > 0
+                    ? (matchDictionaryOption(traitCandidates, param.dictionary, { multipleChoices: true }) || [])
+                    : [];
                 const mergedList = [];
                 const seenOpt = new Set();
                 for (const opt of [...existingValidTokens, ...(Array.isArray(labelMatched) ? labelMatched : [labelMatched])]) {
@@ -996,6 +1025,12 @@ function mapPackagingFeaturesToAllegroSchema({
                         seenOpt.add(normOpt);
                         mergedList.push(opt);
                     }
+                }
+                if (mergedList.length === 0 && existingValidTokens.length === 0 && inciAnalysis.blockedFreeFromOptions.size > 0) {
+                    delete baseFeatures[existingKey];
+                    if (existingKey !== paramName) delete baseFeatures[paramName];
+                    cleanedInvalidParams.push(paramName);
+                    continue;
                 }
                 const mergedStr = mergedList.join(', ');
                 if (mergedList.length > 0 && normalizeKey(mergedStr) !== normalizeKey(existingRawVal)) {
@@ -1150,11 +1185,24 @@ function mapPackagingFeaturesToAllegroSchema({
                 resolvedValue = labelForm.canonicalForm;
             }
         } else if (normParamName === 'produkt nie zawiera') {
-            if (isDict) {
-                const freeFromCands = extractFreeFromDeclarations(labelClaimsText + ' ' + productName, inciText);
-                if (freeFromCands.length > 0) {
-                    const matched = matchDictionaryOption(freeFromCands, param.dictionary, { multipleChoices: true });
+            if (isDict && inciAnalysis.freeFromOptions.length > 0) {
+                const matched = matchDictionaryOption(inciAnalysis.freeFromOptions, param.dictionary, { multipleChoices: true });
+                resolvedValue = Array.isArray(matched) ? matched.join(', ') : matched;
+            }
+        } else if (
+            normParamName === 'produkt zawiera' ||
+            normParamName === 'szczegolne skladniki' ||
+            normParamName === 'skladnik wiodacy' ||
+            normParamName === 'skladniki aktywne'
+        ) {
+            if (inciAnalysis.containsOptions.length > 0) {
+                if (isDict) {
+                    const matched = matchDictionaryOption(inciAnalysis.containsOptions, param.dictionary, { multipleChoices: isMulti });
                     resolvedValue = Array.isArray(matched) ? matched.join(', ') : matched;
+                } else {
+                    const heroNonGlycerin = inciAnalysis.containsOptions.filter(opt => normalizeKey(opt) !== 'gliceryna');
+                    const picked = (heroNonGlycerin.length > 0 ? heroNonGlycerin : inciAnalysis.containsOptions).slice(0, 3);
+                    resolvedValue = picked.join(', ');
                 }
             }
         } else if (normParamName === 'cechy dodatkowe') {

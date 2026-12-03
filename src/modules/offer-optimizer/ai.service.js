@@ -1117,6 +1117,9 @@ async function autofillMissingParameters(ean, productName, currentFeatures = {},
         matchDictionaryOption,
         normalizeNumericValueForAllegroParam
     } = require('../offer-optimizer-v2/services/allegro-param-automapper.service');
+    const {
+        filterContradictoryFreeFromTokens
+    } = require('../offer-optimizer-v2/services/inci-allegro-analyzer.service');
 
     const detRes = mapPackagingFeaturesToAllegroSchema({
         allegroSchema: schema,
@@ -1216,6 +1219,32 @@ async function autofillMissingParameters(ean, productName, currentFeatures = {},
                     }
                 } else {
                     resultFeatures[param.name] = scentCheck.value;
+                }
+                continue;
+            }
+
+            if (normPName === 'produkt nie zawiera') {
+                const safeTokens = filterContradictoryFreeFromTokens(candidate, {
+                    inciText: resultFeatures['Skład/INCI'] || mergedHintFeatures['Skład/INCI'] || mergedHintFeatures['INCI'] || '',
+                    labelClaimsText: [
+                        resultFeatures['Wyróżniki (Etykieta Front)'],
+                        resultFeatures['Wyróżniki / Certyfikaty (Etykieta)'],
+                        mergedHintFeatures['Wyróżniki (Etykieta Front)'],
+                        mergedHintFeatures['Wyróżniki / Certyfikaty (Etykieta)']
+                    ].filter(Boolean).join(', '),
+                    productName: productName || '',
+                    categoryName: mergedHintFeatures['Kategoria'] || ''
+                });
+                if (safeTokens.length === 0) continue;
+                if (param.type === 'dictionary' && Array.isArray(param.dictionary) && param.dictionary.length > 0) {
+                    const matched = matchDictionaryOption(safeTokens, param.dictionary, {
+                        multipleChoices: Boolean(param.restrictions?.multipleChoices)
+                    });
+                    if (matched) {
+                        resultFeatures[param.name] = Array.isArray(matched) ? matched.join(', ') : matched;
+                    }
+                } else {
+                    resultFeatures[param.name] = safeTokens.join(', ');
                 }
                 continue;
             }
