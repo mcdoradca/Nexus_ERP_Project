@@ -1,6 +1,6 @@
 const { GoogleGenAI, Type, ThinkingLevel, MediaResolution } = require('@google/genai');
 const aiMetricsService = require('../../core/ai.metrics.service');
-const { getNodeConfig } = require('./config/nodes.config.js');
+const { getNodeConfig, getFallbackModelsForModel } = require('./config/nodes.config.js');
 
 // Inicjalizacja klienta Google Gen AI (nie używamy starego @google/generative-ai)
 const ai = new GoogleGenAI({ 
@@ -75,11 +75,49 @@ function extractGroundedTextFromResponse(groundedResponse, agentId) {
     return '';
 }
 
-/**
- * Wykonuje wywołanie generateContent z twardą tarczą timeoutu defensywnego (Promise.race).
- * Zapobiega wiszeniu potoku na poziomie gRPC/REST powyżej zdefiniowanego limitu czasu.
- */
-async function generateContentWithTimeout(params, timeoutMs = 90000, callLabel = 'LLM') {
+const DEFAULT_TRANSIENT_RETRY_DELAYS_MS = Object.freeze([2000, 5000, 10000]);
+
+function sleepMs(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientGeminiError(err) {
+    if (!err) return { transient: false, isTimeout: false };
+    const statusNum = Number(err?.status || err?.code || err?.response?.status || err?.error?.code || 0);
+    const rawMsg = typeof err?.message === 'string' ? err.message : JSON.stringify(err || '');
+
+    if (
+        statusNum === 400 || statusNum === 401 || statusNum === 403 || statusNum === 404 || statusNum === 412 ||
+        /INVALID_ARGUMENT|FAILED_PRECONDITION|PERMISSION_DENIED|UNAUTHENTICATED|API_KEY_INVALID|User location is not supported|"code":\s*(?:400|401|403|404|412)\b/i.test(rawMsg)
+    ) {
+        return { transient: false, isTimeout: false };
+    }
+
+    if (/DEFENSIVE AI TIMEOUT/i.test(rawMsg)) {
+        return { transient: true, isTimeout: true };
+    }
+
+    if (
+        [429, 500, 502, 503, 504].includes(statusNum) ||
+        /"code":\s*(?:429|500|502|503|504)\b|\b(?:503|429|500|502|504)\s+(?:UNAVAILABLE|RESOURCE_EXHAUSTED|Service Unavailable|Too Many Requests|Internal Server Error|Bad Gateway|Gateway Timeout)|UNAVAILABLE|RESOURCE_EXHAUSTED|high\s+demand|overloaded|temporarily\s+unavailable|try\s+again\s+later|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket\s+hang\s+up|fetch\s+failed/i.test(rawMsg)
+    ) {
+        return { transient: true, isTimeout: false };
+    }
+
+    return { transient: false, isTimeout: false };
+}
+
+function adaptConfigForFallbackModel(config, targetModel) {
+    if (!config || typeof config !== 'object') return config;
+    const cloned = { ...config };
+    if (/^gemini-2\.5/i.test(String(targetModel || '')) && cloned.thinkingConfig?.thinkingLevel !== undefined) {
+        delete cloned.thinkingConfig;
+    }
+    return cloned;
+}
+
+async function singleGenerateContentWithTimeout(params, timeoutMs = 90000, callLabel = 'LLM') {
     let timer = null;
     const timeoutPromise = new Promise((_, reject) => {
         timer = setTimeout(() => {
@@ -96,6 +134,79 @@ async function generateContentWithTimeout(params, timeoutMs = 90000, callLabel =
     } finally {
         if (timer) clearTimeout(timer);
     }
+}
+
+/**
+ * Wykonuje wywołanie generateContent z twardą tarczą timeoutu defensywnego,
+ * automatycznym retry (exponential backoff + jitter) na błędy przejściowe (503/429/sieć)
+ * oraz bezpiecznym przełączeniem na modele zapasowe z tej samej rodziny Gemini.
+ */
+async function generateContentWithTimeout(params, timeoutMs = 90000, callLabel = 'LLM', options = {}) {
+    const onLog = typeof options?.onLog === 'function' ? options.onLog : () => {};
+    const onModelResolved = typeof options?.onModelResolved === 'function' ? options.onModelResolved : null;
+    const retryDelaysMs = Array.isArray(options?.retryDelaysMs) ? options.retryDelaysMs : DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
+    const disableJitter = Boolean(options?.disableJitter);
+    const primaryModel = params?.model;
+    const configuredFallbacks = Array.isArray(options?.fallbackModels)
+        ? options.fallbackModels
+        : getFallbackModelsForModel(primaryModel);
+    const candidateModels = [...new Set([primaryModel, ...configuredFallbacks].filter(Boolean))];
+
+    let lastError = null;
+
+    for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx += 1) {
+        const candidateModel = candidateModels[modelIdx];
+        const isPrimary = modelIdx === 0;
+        const maxRetriesForModel = isPrimary ? retryDelaysMs.length : Math.min(1, retryDelaysMs.length);
+        const effectiveConfig = isPrimary
+            ? params.config
+            : adaptConfigForFallbackModel(params.config, candidateModel);
+
+        if (!isPrimary) {
+            const switchMsg = `[DEFENSIVE AI FALLBACK] Model główny (${primaryModel}) niedostępny dla ${callLabel} — przełączam na model zapasowy: ${candidateModel}.`;
+            console.warn(switchMsg);
+            onLog(switchMsg);
+        }
+
+        for (let attempt = 0; attempt <= maxRetriesForModel; attempt += 1) {
+            try {
+                const res = await singleGenerateContentWithTimeout(
+                    { ...params, model: candidateModel, config: effectiveConfig },
+                    timeoutMs,
+                    isPrimary ? callLabel : `${callLabel}_Fallback_${candidateModel}`
+                );
+                if (onModelResolved) onModelResolved(candidateModel);
+                return res;
+            } catch (err) {
+                lastError = err;
+                const { transient, isTimeout } = isTransientGeminiError(err);
+                if (!transient) {
+                    throw err;
+                }
+
+                // Nie marnujemy kolejnych 90-180s na ten sam zawieszony model przy timeoutcie — przechodzimy od razu do kolejnego modelu zapasowego
+                if (isTimeout) {
+                    const timeoutWarn = `[DEFENSIVE AI TIMEOUT] Model ${candidateModel} przekroczył limit czasu w ${callLabel} (${err?.message || 'timeout'}).`;
+                    console.warn(timeoutWarn);
+                    onLog(timeoutWarn);
+                    break;
+                }
+
+                if (attempt < maxRetriesForModel) {
+                    const baseDelay = Number(retryDelaysMs[attempt] ?? 2000);
+                    const jitter = disableJitter ? 0 : Math.floor(Math.random() * Math.max(250, Math.round(baseDelay * 0.25)));
+                    const waitMs = baseDelay + jitter;
+                    const errPreview = String(err?.message || err).slice(0, 180);
+                    const retryWarn = `[DEFENSIVE AI RETRY] ${callLabel} (${candidateModel}) — próba ${attempt + 1}/${maxRetriesForModel + 1} nieudana (${errPreview}). Ponawiam za ${waitMs}ms...`;
+                    console.warn(retryWarn);
+                    onLog(retryWarn);
+                    await sleepMs(waitMs);
+                }
+            }
+        }
+    }
+
+    throw lastError;
 }
 
 function sanitizeContentsForLog(contentsPayload) {
@@ -169,13 +280,24 @@ function appendTextToContents(baseContents, extraText) {
  * @param {Array|null} [params.images] - Lista obrazów [{ mimeType, base64, label }]
  * @returns {Object} Zwraca sparsowany obiekt JSON.
  */
-async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = null, schema, image = null, images = null, mediaResolution = null, onLog = () => {} }) {
+async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = null, schema, image = null, images = null, mediaResolution = null, onLog = () => {}, fallbackModels = null, retryDelaysMs = null, disableJitter = false }) {
+    let activeModelUsed = 'unknown';
     if (!agentId) {
         throw new Error("BŁĄD BLOKUJĄCY (S-7): Wywołanie LLM bez jawnego agentId.");
     }
     
     const { systemInstruction: resolvedSystemInstruction, userContent } = splitPromptForCaching(prompt, systemInstruction);
     const { model, thinkingLevel, grounding, maxOutputTokens, mediaResolution: nodeMediaResolution } = getNodeConfig(agentId);
+    activeModelUsed = model;
+    const buildRetryOptions = () => ({
+        onLog,
+        fallbackModels,
+        ...(Array.isArray(retryDelaysMs) ? { retryDelaysMs } : {}),
+        disableJitter,
+        onModelResolved: (usedModel) => {
+            if (usedModel) activeModelUsed = usedModel;
+        }
+    });
     const hasMultimodalImages = Boolean(
         (image && typeof image.base64 === 'string' && image.base64.trim().length > 0) ||
         (Array.isArray(images) && images.some(img => img && typeof img.base64 === 'string' && img.base64.trim().length > 0))
@@ -246,7 +368,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
                         model: model,
                         contents: stepPrompt,
                         config: groundingConfig
-                    }, step1TimeoutMs, `Agent_${agentId}_Step1_Grounding`);
+                    }, step1TimeoutMs, `Agent_${agentId}_Step1_Grounding`, buildRetryOptions());
                 } catch (apiError) {
                     const errStr = typeof apiError.message === 'string' ? apiError.message : JSON.stringify(apiError);
                     const isGroundingBlocked = errStr.includes('User location is not supported') 
@@ -263,7 +385,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
                             model: model,
                             contents: stepPrompt,
                             config: fallbackGroundingConfig
-                        }, 60000, `Agent_${agentId}_Step1_Fallback`);
+                        }, 60000, `Agent_${agentId}_Step1_Fallback`, buildRetryOptions());
                     } else {
                         throw apiError;
                     }
@@ -327,7 +449,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
                 model: model,
                 contents: structurePrompt,
                 config: structureConfig
-            }, 60000, `Agent_${agentId}_Step2_JSON`);
+            }, 60000, `Agent_${agentId}_Step2_JSON`, buildRetryOptions());
 
             // Merge usage z obu kroków (łączna telemetria)
             const structureUsage = response.usageMetadata || {};
@@ -372,7 +494,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
                     model: model,
                     contents: contentsPayload,
                     config: activeConfig
-                }, standardTimeoutMs, `Agent_${agentId}_Standard`);
+                }, standardTimeoutMs, `Agent_${agentId}_Standard`, buildRetryOptions());
             } catch (apiError) {
                 // DEEP ERROR AUDIT
                 const errorDetails = {
@@ -431,7 +553,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
                         model: model,
                         contents: contentsPayload,
                         config: fallbackConfig
-                    }, standardTimeoutMs, `Agent_${agentId}_Fallback`);
+                    }, standardTimeoutMs, `Agent_${agentId}_Fallback`, buildRetryOptions());
                 } else {
                     throw apiError;
                 }
@@ -488,7 +610,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
                     model: model,
                     contents: retryContents,
                     config: activeConfig
-                }, 60000, `Agent_${agentId}_AntyRecitation_Retry`);
+                }, 60000, `Agent_${agentId}_AntyRecitation_Retry`, buildRetryOptions());
 
                 const retryCandidate = retryResponse.candidates && retryResponse.candidates[0];
                 let retryText = '';
@@ -527,7 +649,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
         if (typeof aiMetricsService.logUsage === 'function') {
             const isSuccess = !isMaxTokens && (!isRecitation || hasRecoveredContent);
             const errorMsg = isMaxTokens ? "MAX_TOKENS" : (isRecitation && !hasRecoveredContent ? "RECITATION" : null);
-            await aiMetricsService.logUsage(agentId, model, usage, isSuccess, 1, errorMsg);
+            await aiMetricsService.logUsage(agentId, activeModelUsed, usage, isSuccess, 1, errorMsg);
         }
 
         if (isMaxTokens) {
@@ -575,7 +697,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
             parsedResult = responseText;
         }
 
-        const endMsg = `[V2 Wrapper] Agent ${agentId} zakończony w ${duration}ms. Tokeny: prompt=${usage.promptTokenCount}, output=${usage.candidatesTokenCount}, thinking=${usage.thoughtsTokenCount}, cached=${usage.cachedContentTokenCount}, total=${usage.totalTokenCount}`;
+        const endMsg = `[V2 Wrapper] Agent ${agentId} zakończony w ${duration}ms (model: ${activeModelUsed}). Tokeny: prompt=${usage.promptTokenCount}, output=${usage.candidatesTokenCount}, thinking=${usage.thoughtsTokenCount}, cached=${usage.cachedContentTokenCount}, total=${usage.totalTokenCount}`;
         console.log(endMsg);
         onLog(`[AI WRAPPER] ${endMsg}`);
 
@@ -587,8 +709,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
         console.error(`[V2 Wrapper] Błąd w agencie ${agentId}:`, error.message);
         onLog(`\n[AI WRAPPER - KRYTYCZNY BŁĄD]\nAgent ID: ${agentId}\nWyjątek: ${error?.message || error}\nStack: ${error?.stack || 'Brak'}\n[AI WRAPPER - KONIEC BŁĘDU]`);
         if (typeof aiMetricsService.logUsage === 'function') {
-            const { model } = getNodeConfig(agentId);
-            await aiMetricsService.logUsage(agentId, model, {}, false, 1, error.message);
+            await aiMetricsService.logUsage(agentId, activeModelUsed, {}, false, 1, error.message);
         }
         throw error;
     }
@@ -616,6 +737,9 @@ module.exports = {
     callAgentWithTelemetry,
     extractGroundedTextFromResponse,
     generateContentWithTimeout,
+    isTransientGeminiError,
+    adaptConfigForFallbackModel,
+    DEFAULT_TRANSIENT_RETRY_DELAYS_MS,
     splitPromptForCaching,
     ai,
     Type,

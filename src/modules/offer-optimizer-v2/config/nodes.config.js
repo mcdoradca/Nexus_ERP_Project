@@ -21,6 +21,15 @@ function getNodeConfig(agentId) {
     return nodesConfig[agentId];
 }
 
+const MODEL_FALLBACK_CHAINS = Object.freeze({
+    'gemini-3.8-flash': ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-2.5-flash'],
+    'gemini-3.1-pro-preview': ['gemini-2.5-pro', 'gemini-3.8-flash']
+});
+
+function getFallbackModelsForModel(modelName) {
+    return Array.isArray(MODEL_FALLBACK_CHAINS[modelName]) ? [...MODEL_FALLBACK_CHAINS[modelName]] : [];
+}
+
 const FORBIDDEN_SOURCES = [
     'allegro\\.pl', 'allegrolokalnie\\.pl', 'olx\\.pl', 'empik\\.com',
     'ebay\\..*', 'amazon\\..*', 'aliexpress\\..*', 'ceneo\\.pl',
@@ -32,6 +41,8 @@ const DATA_SOURCE_MODE = process.env.NODE_ENV === 'test' || process.argv.some(ar
 module.exports = {
     nodesConfig,
     getNodeConfig,
+    MODEL_FALLBACK_CHAINS,
+    getFallbackModelsForModel,
     FORBIDDEN_SOURCES,
     DATA_SOURCE_MODE
 };
