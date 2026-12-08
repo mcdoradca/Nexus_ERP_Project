@@ -1782,7 +1782,10 @@ function App() {
                 setEditingProduct={setEditingProduct}
                 fetchAppGlobalData={fetchData}
                 activeWorkspace={activeWorkspace}
-                onClose={() => setActiveTab('products')}
+                onClose={() => {
+                  setEditingProduct(null);
+                  setActiveTab('products');
+                }}
             />}
 
             {activeTab === 'chat' && renderChatInterface()}

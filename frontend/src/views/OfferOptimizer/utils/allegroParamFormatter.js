@@ -942,14 +942,23 @@ const FRONT_SCAN_PROTECTED_BACK_KEYS_FE = new Set([
     ...BACK_LABEL_LEGACY_ALIAS_KEYS_FE
 ]);
 
-export function stripHeavyImagesFromFeatures(features = {}) {
+export function stripHeavyImagesFromFeatures(features = {}, options = {}) {
     if (!features || typeof features !== 'object' || Array.isArray(features)) {
         return {};
     }
+    const preserveExplicitClear = Boolean(options?.preserveExplicitClear);
     const clean = {};
     for (const [k, v] of Object.entries(features)) {
-        if (v === undefined || v === null) continue;
+        if (v === undefined || v === null) {
+            if (preserveExplicitClear && INTERNAL_LABEL_IMAGE_KEY_RE_FE.test(String(k).trim())) {
+                clean[k] = '';
+            }
+            continue;
+        }
         if (INTERNAL_LABEL_IMAGE_KEY_RE_FE.test(String(k).trim())) {
+            if (preserveExplicitClear && typeof v === 'string' && v.trim() === '') {
+                clean[k] = '';
+            }
             continue;
         }
         if (typeof v === 'string') {
@@ -1065,4 +1074,67 @@ export function mergeLabelExtractionResponseIntoFeatures(
     }
 
     return merged;
+}
+
+export function shouldUseLocalDraftOverDb(localDraft, dbUpdatedAt) {
+    if (!localDraft || typeof localDraft !== 'object') return false;
+    const savedAtMs = Number(localDraft.savedAt);
+    if (!Number.isFinite(savedAtMs) || savedAtMs <= 0) return false;
+    if (!dbUpdatedAt) return true;
+    const dbMs = new Date(dbUpdatedAt).getTime();
+    if (!Number.isFinite(dbMs)) return true;
+    return savedAtMs > dbMs;
+}
+
+export function clearProductLocalDrafts(storage, { productId = null, ean = null, removeActiveEditing = true } = {}) {
+    if (!storage || typeof storage.removeItem !== 'function') return [];
+    const removed = [];
+    const cleanId = productId !== undefined && productId !== null ? String(productId).trim() : '';
+    const cleanEan = ean !== undefined && ean !== null ? String(ean).trim() : '';
+
+    const tryRemove = (key) => {
+        if (!key) return;
+        try {
+            if (typeof storage.getItem === 'function' && storage.getItem(key) === null) return;
+            storage.removeItem(key);
+            removed.push(key);
+        } catch {
+            // ignore storage errors
+        }
+    };
+
+    if (removeActiveEditing) {
+        tryRemove('aps_editing_product');
+    }
+    if (cleanId) {
+        tryRemove(`nexus_pipeline_draft_${cleanId}`);
+    }
+    tryRemove('nexus_pipeline_draft_new');
+
+    try {
+        const allKeys = typeof storage.length === 'number' && typeof storage.key === 'function'
+            ? Array.from({ length: storage.length }, (_, idx) => storage.key(idx))
+            : Object.keys(storage);
+        for (const key of allKeys) {
+            if (!key || !key.startsWith('nexus_pipeline_draft_')) continue;
+            if (removed.includes(key)) continue;
+            try {
+                const raw = storage.getItem(key);
+                if (!raw) continue;
+                const parsed = JSON.parse(raw);
+                const draftEan = String(parsed?.newProductForm?.ean || '').trim();
+                const draftId = String(parsed?.newProductForm?.id || '').trim();
+                if ((cleanEan && draftEan === cleanEan) || (cleanId && draftId === cleanId)) {
+                    storage.removeItem(key);
+                    removed.push(key);
+                }
+            } catch {
+                // ignore malformed JSON draft
+            }
+        }
+    } catch {
+        // ignore storage iteration errors
+    }
+
+    return removed;
 }

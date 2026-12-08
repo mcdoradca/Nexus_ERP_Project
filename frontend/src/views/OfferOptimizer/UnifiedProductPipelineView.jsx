@@ -22,7 +22,9 @@ import {
   mergeLabelExtractionResponseIntoFeatures,
   BACK_LABEL_SLOT_KEYS,
   BACK_LABEL_LEGACY_ALIAS_KEYS_FE,
-  getBackLabelSlotsFromFeatures
+  getBackLabelSlotsFromFeatures,
+  clearProductLocalDrafts,
+  shouldUseLocalDraftOverDb
 } from './utils/allegroParamFormatter';
 import { 
   Rocket, ShieldAlert, Cpu, Type, X, Download, RefreshCw, Save, Send, Database, Box, Tag, Layers, TrendingUp, Search,
@@ -172,6 +174,7 @@ export const UnifiedProductPipelineView = ({
         stockErpUnits: 0, stockWmsUnits: 0
     });
     const [autofillEanLoading, setAutofillEanLoading] = useState(false);
+    const [skipBaselinkerMediaOnAutofill, setSkipBaselinkerMediaOnAutofill] = useState(false);
     const [fetchBaselinkerIdLoading, setFetchBaselinkerIdLoading] = useState(false);
     const [brandSearchTerm, setBrandSearchTerm] = useState('');
     const [isBrandDropdownOpen, setIsBrandDropdownOpen] = useState(false);
@@ -653,6 +656,12 @@ export const UnifiedProductPipelineView = ({
                     p.bomElements.forEach(b => { calcBdo += (parseFloat(b.weightGrams) / 1000) * parseFloat(b.material.ratePerKg); });
                 }
 
+                // Odrzuć przestarzały lokalny szkic, jeśli baza ma nowszy lub równy timestamp updatedAt (lub szkic pochodzi sprzed ADR-0222 bez savedAt)
+                const effectiveLocalDraft = shouldUseLocalDraftOverDb(localDraft, p.updatedAt) ? localDraft : null;
+                if (localDraft && !effectiveLocalDraft) {
+                    try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
+                }
+
                 // Oczyszczenie obrazów w rekordzie PIM z ewentualnych placeholderów tekstowych
                 let fallbackImages = [];
                 if (isValidMediaUrl(p.imageUrl)) {
@@ -675,40 +684,47 @@ export const UnifiedProductPipelineView = ({
                     }
                 }
 
-                // Odbudowa slotów zdjęć z bazy (offerDraft) oraz ewentualnego draftu lokalnego
+                const arePhotosExplicitlyCleared = Boolean(dbDraft?.photosCleared === true && !effectiveLocalDraft);
+                const isHtmlExplicitlyCleared = Boolean(dbDraft?.htmlCleared === true && !effectiveLocalDraft);
+
+                // Odbudowa slotów zdjęć z bazy (offerDraft) oraz ewentualnie świeższego draftu lokalnego
                 const dbRawTickets = (Array.isArray(dbDraft?.visionTickets) && dbDraft.visionTickets.length > 0)
                     ? dbDraft.visionTickets
                     : (Array.isArray(dbDraft?.images) ? dbDraft.images : []);
-                const localRawTickets = Array.isArray(localDraft?.visionTickets) ? localDraft.visionTickets : [];
+                const localRawTickets = (!arePhotosExplicitlyCleared && Array.isArray(effectiveLocalDraft?.visionTickets))
+                    ? effectiveLocalDraft.visionTickets
+                    : [];
 
                 const maxSlots = Math.max(dbRawTickets.length, localRawTickets.length, 6);
                 const mergedTickets = [];
                 let hasAnyDraftPhoto = false;
 
-                for (let i = 0; i < maxSlots; i++) {
-                    const fromDb = normalizeTicket(dbRawTickets[i], i);
-                    const fromLocal = normalizeTicket(localRawTickets[i], i);
-                    const chosen = (fromDb && fromDb.replacedUrl)
-                        ? fromDb
-                        : (fromLocal && fromLocal.replacedUrl)
-                            ? fromLocal
-                            : (fromDb || fromLocal);
-                    if (chosen) {
-                        hasAnyDraftPhoto = true;
-                        mergedTickets.push(chosen);
-                    } else {
-                        mergedTickets.push(null);
+                if (!arePhotosExplicitlyCleared) {
+                    for (let i = 0; i < maxSlots; i++) {
+                        const fromDb = normalizeTicket(dbRawTickets[i], i);
+                        const fromLocal = dbRawTickets.length > 0 && !effectiveLocalDraft ? null : normalizeTicket(localRawTickets[i], i);
+                        const chosen = (fromDb && fromDb.replacedUrl)
+                            ? fromDb
+                            : (fromLocal && fromLocal.replacedUrl)
+                                ? fromLocal
+                                : (fromDb || fromLocal);
+                        if (chosen) {
+                            hasAnyDraftPhoto = true;
+                            mergedTickets.push(chosen);
+                        } else {
+                            mergedTickets.push(null);
+                        }
                     }
                 }
 
                 // Jeśli Slot 1 w szkicu był pusty, a w bazie PIM zapisano poprawny packshot (np. data:image lub po optymalizacji AI), przywracamy go do Slotu 1
-                const hasCustomPrimaryInPim = isValidMediaUrl(p.imageUrl) && (
+                const hasCustomPrimaryInPim = !arePhotosExplicitlyCleared && isValidMediaUrl(p.imageUrl) && (
                     p.imageUrl.trim().startsWith('data:image') ||
                     p.lastContentSource === 'OFFER_OPTIMIZER_AI' ||
                     hasAnyDraftPhoto ||
                     fallbackImages.length > 5
                 );
-                if (!mergedTickets[0] && hasCustomPrimaryInPim) {
+                if (!arePhotosExplicitlyCleared && !mergedTickets[0] && hasCustomPrimaryInPim) {
                     const primaryTrimmed = p.imageUrl.trim();
                     mergedTickets[0] = {
                         originalUrl: primaryTrimmed.startsWith('data:image') ? 'Slot #1' : primaryTrimmed,
@@ -719,19 +735,26 @@ export const UnifiedProductPipelineView = ({
                     hasAnyDraftPhoto = true;
                 }
 
-                // Fallback dla kart bez szkicu AI
+                // Fallback dla kart bez szkicu AI (pomijany, gdy zdjęcia zostały jawnie wyczyszczone)
                 const isRawCard = !hasCustomPrimaryInPim && fallbackImages.length <= 5;
-                const fallbackTickets = isRawCard
-                    ? [
-                        { originalUrl: '', alerts: ["Wymagany nowy packshot wysokiej jakości"], isCompliant: false, replacedUrl: null },
-                        ...fallbackImages.slice(1).map(img => ({ originalUrl: img, isCompliant: true, alerts: [], replacedUrl: null }))
-                      ]
-                    : fallbackImages.map((img, idx) => ({
-                        originalUrl: img.startsWith('data:image') ? `Slot #${idx + 1}` : img,
-                        replacedUrl: img.startsWith('data:image') ? img : null,
-                        isCompliant: true,
-                        alerts: []
-                      }));
+                const emptySlotPlaceholders = Array.from({ length: 6 }, (_, idx) => (
+                    idx === 0
+                        ? { originalUrl: '', alerts: ["Wymagany nowy packshot wysokiej jakości"], isCompliant: false, replacedUrl: null }
+                        : { originalUrl: `Wymagane nowe zdjęcie (nr ${idx + 1})`, alerts: ["Pusty slot"], isCompliant: false, replacedUrl: null }
+                ));
+                const fallbackTickets = arePhotosExplicitlyCleared
+                    ? emptySlotPlaceholders
+                    : (isRawCard
+                        ? [
+                            { originalUrl: '', alerts: ["Wymagany nowy packshot wysokiej jakości"], isCompliant: false, replacedUrl: null },
+                            ...fallbackImages.slice(1).map(img => ({ originalUrl: img, isCompliant: true, alerts: [], replacedUrl: null }))
+                          ]
+                        : fallbackImages.map((img, idx) => ({
+                            originalUrl: img.startsWith('data:image') ? `Slot #${idx + 1}` : img,
+                            replacedUrl: img.startsWith('data:image') ? img : null,
+                            isCompliant: true,
+                            alerts: []
+                          })));
 
                 while (fallbackTickets.length < 6) {
                     fallbackTickets.push({
@@ -759,28 +782,31 @@ export const UnifiedProductPipelineView = ({
 
                 setVisionTickets(resolvedTickets);
 
-                // Odbudowa sekcji opisu HTML (Priorytet: Baza offerDraft -> Niepusty LocalStorage -> Opis PIM descriptionHtml)
-                const dbSections = extractHtmlSections(dbDraft?.htmlContent || dbDraft);
-                const localSections = extractHtmlSections(localDraft?.editorHtml);
-                const pimSections = extractHtmlSections(p.descriptionHtml);
-                const resolvedHtml = dbSections || localSections || pimSections || {
-                    sekcja1: "", sekcja2: "", sekcja3: "", sekcja4: "", sekcja5: "", sekcja6: "", sekcjaTips: "", sekcja7: workspaceDefaultSekcja7
+                // Odbudowa sekcji opisu HTML (Priorytet: Jawne wyczyszczenie -> Baza offerDraft -> Świeższy LocalStorage -> Opis PIM descriptionHtml)
+                const emptySections = {
+                    sekcja1: "", sekcja2: "", sekcja3: "", sekcja4: "", sekcja5: "", sekcja6: "", sekcjaTips: "", sekcja7: isHtmlExplicitlyCleared ? "" : workspaceDefaultSekcja7
                 };
+                const dbSections = isHtmlExplicitlyCleared ? null : extractHtmlSections(dbDraft?.htmlContent || dbDraft);
+                const localSections = isHtmlExplicitlyCleared ? null : extractHtmlSections(effectiveLocalDraft?.editorHtml);
+                const pimSections = isHtmlExplicitlyCleared ? null : extractHtmlSections(p.descriptionHtml);
+                const resolvedHtml = dbSections || localSections || pimSections || emptySections;
                 setEditorHtml(resolvedHtml);
 
                 // Odbudowa tytułu
-                const resolvedTitle = dbDraft?.title || localDraft?.liveTitle || p.name || "";
+                const resolvedTitle = dbDraft?.title || effectiveLocalDraft?.liveTitle || p.name || "";
                 setLiveTitle(resolvedTitle);
 
                 // Oczyszczenie formularza PIM z ciężkiego obiektu offerDraft oraz uszkodzonych URL-i zdjęć
                 const { offerDraft: _omitOfferDraft, ...cleanPimProduct } = p;
                 const slot1Media = resolvedTickets[0] ? (resolvedTickets[0].replacedUrl || (isValidMediaUrl(resolvedTickets[0].originalUrl) ? resolvedTickets[0].originalUrl : '')) : '';
-                const cleanPrimaryImageUrl = isValidMediaUrl(p.imageUrl) ? p.imageUrl.trim() : (isValidMediaUrl(slot1Media) ? slot1Media : '');
+                const cleanPrimaryImageUrl = arePhotosExplicitlyCleared
+                    ? ''
+                    : (isValidMediaUrl(p.imageUrl) ? p.imageUrl.trim() : (isValidMediaUrl(slot1Media) ? slot1Media : ''));
 
                 setNewProductForm({
                     ...cleanPimProduct,
                     imageUrl: cleanPrimaryImageUrl,
-                    images: fallbackImages,
+                    images: arePhotosExplicitlyCleared ? [] : fallbackImages,
                     bdoEprCost: parseFloat(calcBdo.toFixed(4))
                 });
                 const savedOcrWarn = p.features && typeof p.features === 'object' ? p.features['Ostrzeżenie OCR (Etykieta)'] : null;
@@ -793,7 +819,7 @@ export const UnifiedProductPipelineView = ({
                 setAllegroOfferCandidates([]);
                 setAllegroParamsIncludeTitle(true);
                 setAllegroContentIncludeTitle(true);
-                setBrandSearchTerm(p.brand ? p.brand.name : (localDraft?.brandSearchTerm || ''));
+                setBrandSearchTerm(p.brand ? p.brand.name : (effectiveLocalDraft?.brandSearchTerm || ''));
                 setLiveEan(p.ean || "");
                 setEditorKey(prev => prev + 1);
             })
@@ -802,9 +828,11 @@ export const UnifiedProductPipelineView = ({
 
     const isQuotaExceededRef = useRef(false);
     const skipNextAutosaveRef = useRef(false);
+    const isDeletingRef = useRef(false);
 
     // Autosave do LocalStorage (lekki szkic bez duplikowania megabajtów z bazy PIM)
     useEffect(() => {
+        if (isDeletingRef.current) return;
         if (skipNextAutosaveRef.current) {
             skipNextAutosaveRef.current = false;
             return;
@@ -833,7 +861,7 @@ export const UnifiedProductPipelineView = ({
                  imageUrl: (typeof rawImgUrl === 'string' && !rawImgUrl.startsWith('data:image')) ? rawImgUrl : ''
              };
 
-             const draft = { newProductForm: safeForm, editorHtml, liveTitle, visionTickets, brandSearchTerm };
+             const draft = { newProductForm: safeForm, editorHtml, liveTitle, visionTickets, brandSearchTerm, savedAt: Date.now() };
              try {
                  localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
                  isQuotaExceededRef.current = false;
@@ -846,7 +874,7 @@ export const UnifiedProductPipelineView = ({
                              replacedUrl: (typeof t?.replacedUrl === 'string' && t.replacedUrl.startsWith('data:image')) ? null : (t?.replacedUrl || null)
                          }))
                          : [];
-                     const fallbackDraft = { newProductForm: safeForm, editorHtml, liveTitle, visionTickets: lightweightTickets, brandSearchTerm };
+                     const fallbackDraft = { newProductForm: safeForm, editorHtml, liveTitle, visionTickets: lightweightTickets, brandSearchTerm, savedAt: Date.now() };
                      try {
                          localStorage.setItem(DRAFT_KEY, JSON.stringify(fallbackDraft));
                          isQuotaExceededRef.current = false;
@@ -1143,7 +1171,7 @@ export const UnifiedProductPipelineView = ({
 
             const isExistingProduct = Boolean(editingProduct);
             const featuresForPayload = isExistingProduct
-                ? stripHeavyImagesFromFeatures(normalizedFeaturesPayload || {})
+                ? stripHeavyImagesFromFeatures(normalizedFeaturesPayload || {}, { preserveExplicitClear: true })
                 : normalizedFeaturesPayload;
 
             const productPayload = {
@@ -1468,7 +1496,9 @@ export const UnifiedProductPipelineView = ({
                 stockErpUnits: newProductForm.stockErpUnits,
                 stockWmsUnits: newProductForm.stockWmsUnits,
                 allegroCategoryId: newProductForm.allegroCategoryId,
-                features: stripHeavyImagesFromFeatures(newProductForm.features || {}),
+                features: stripHeavyImagesFromFeatures(newProductForm.features || {}, { preserveExplicitClear: true }),
+                allowEmptyHtml: true,
+                allowEmptyPhotos: true,
                 basePrice: newProductForm.basePrice,
                 salePrice: newProductForm.salePrice,
                 inboundTransportCost: newProductForm.inboundTransportCost,
@@ -1482,6 +1512,8 @@ export const UnifiedProductPipelineView = ({
             await axios.post(`${API_URL}/api/offer-optimizer/save-draft`, {
                 ean: targetEan,
                 productId: targetProductId,
+                allowEmptyHtml: true,
+                allowEmptyPhotos: true,
                 draftData
             }, { headers: { Authorization: `Bearer ${token}` } });
             
@@ -1492,6 +1524,84 @@ export const UnifiedProductPipelineView = ({
         } catch (err) {
             console.error(err);
             alert('Błąd zapisu: ' + (err.response?.data?.error || err.message));
+        } finally {
+            setIsSavingDraft(false);
+        }
+    };
+
+    const handleClearContentAndPhotos = async () => {
+        if (!window.confirm('Czy na pewno chcesz bezpowrotnie wyczyścić wszystkie opisy HTML, zdjęcia oferty i zdjęcia etykiet dla tego produktu (również w bazie)?')) {
+            return;
+        }
+        const emptyHtml = {
+            sekcja1: "", sekcja2: "", sekcja3: "", sekcja4: "", sekcja5: "", sekcja6: "", sekcjaTips: "", sekcja7: ""
+        };
+        const emptyTickets = [
+            { originalUrl: '', alerts: ["Wymagany nowy packshot wysokiej jakości"], isCompliant: false, replacedUrl: null },
+            { originalUrl: 'Wymagane nowe zdjęcie (nr 2)', alerts: ["Pusty slot"], isCompliant: false, replacedUrl: null },
+            { originalUrl: 'Wymagane nowe zdjęcie (nr 3)', alerts: ["Pusty slot"], isCompliant: false, replacedUrl: null },
+            { originalUrl: 'Wymagane nowe zdjęcie (nr 4)', alerts: ["Pusty slot"], isCompliant: false, replacedUrl: null },
+            { originalUrl: 'Wymagane nowe zdjęcie (nr 5)', alerts: ["Pusty slot"], isCompliant: false, replacedUrl: null },
+            { originalUrl: 'Wymagane nowe zdjęcie (nr 6)', alerts: ["Pusty slot"], isCompliant: false, replacedUrl: null }
+        ];
+        const clearedFeaturesLocal = { ...(newProductForm.features || {}) };
+        delete clearedFeaturesLocal['Zdjęcie frontu opakowania'];
+        delete clearedFeaturesLocal['_frontImageUrl'];
+        BACK_LABEL_SLOT_KEYS.forEach((k) => { delete clearedFeaturesLocal[k]; });
+        BACK_LABEL_LEGACY_ALIAS_KEYS_FE.forEach((k) => { delete clearedFeaturesLocal[k]; });
+
+        const clearedFeaturesForServer = { ...clearedFeaturesLocal, 'Zdjęcie frontu opakowania': '', '_frontImageUrl': '' };
+        BACK_LABEL_SLOT_KEYS.forEach((k) => { clearedFeaturesForServer[k] = ''; });
+        BACK_LABEL_LEGACY_ALIAS_KEYS_FE.forEach((k) => { clearedFeaturesForServer[k] = ''; });
+
+        const targetEan = (effectiveEan || liveEan || newProductForm.ean || '').trim();
+        const targetProductId = editingProduct || newProductForm.id || null;
+
+        setIsSavingDraft(true);
+        try {
+            if (targetProductId || targetEan) {
+                const draftData = {
+                    id: targetProductId,
+                    title: liveTitle,
+                    htmlContent: emptyHtml,
+                    visionTickets: emptyTickets,
+                    allowEmptyHtml: true,
+                    allowEmptyPhotos: true,
+                    features: stripHeavyImagesFromFeatures(clearedFeaturesForServer, { preserveExplicitClear: true })
+                };
+                try {
+                    await axios.post(`${API_URL}/api/offer-optimizer/save-draft`, {
+                        ean: targetEan,
+                        productId: targetProductId,
+                        allowEmptyHtml: true,
+                        allowEmptyPhotos: true,
+                        draftData
+                    }, { headers: { Authorization: `Bearer ${token}` } });
+                } catch (saveErr) {
+                    if (targetProductId || saveErr?.response?.status !== 404) {
+                        throw saveErr;
+                    }
+                }
+            }
+
+            skipNextAutosaveRef.current = true;
+            setEditorHtml(emptyHtml);
+            setEditorKey(prev => prev + 1);
+            setVisionTickets(emptyTickets);
+            setLabelOcrDiagnostics(null);
+            setNewProductForm(prev => ({
+                ...prev,
+                imageUrl: '',
+                images: [],
+                descriptionHtml: '',
+                features: clearedFeaturesLocal
+            }));
+            localStorage.removeItem(DRAFT_KEY);
+            if (fetchAppGlobalData) fetchAppGlobalData();
+            alert('Wyczyszczono wszystkie opisy oraz zdjęcia w edytorze i w bazie.');
+        } catch (err) {
+            console.error(err);
+            alert('Błąd czyszczenia treści i zdjęć: ' + (err.response?.data?.error || err.message));
         } finally {
             setIsSavingDraft(false);
         }
@@ -1990,7 +2100,8 @@ export const UnifiedProductPipelineView = ({
                 setBrandSearchTerm(brand || '');
             }
             
-            const blImages = Array.isArray(images) ? images : [];
+            const useBaselinkerMedia = !skipBaselinkerMediaOnAutofill;
+            const blImages = useBaselinkerMedia && Array.isArray(images) ? images : [];
             const isModifiedCard = blImages.length > 5;
 
             setNewProductForm(prev => ({
@@ -2001,15 +2112,17 @@ export const UnifiedProductPipelineView = ({
                 stock: stock !== undefined ? stock : prev.stock,
                 baselinkerId: baselinkerId || prev.baselinkerId,
                 brandId: matchedBrandId || prev.brandId,
-                imageUrl: isModifiedCard ? (imageUrl || prev.imageUrl) : '',
+                imageUrl: useBaselinkerMedia && isModifiedCard ? (imageUrl || prev.imageUrl) : '',
                 weight: weight !== undefined ? weight : prev.weight,
                 length: length !== undefined ? length : prev.length,
                 width: width !== undefined ? width : prev.width,
                 height: height !== undefined ? height : prev.height,
                 taxRate: taxRate !== undefined ? taxRate : prev.taxRate,
-                images: images || prev.images,
-                descriptionHtml: descriptionHtml || prev.descriptionHtml,
-                features: features || prev.features,
+                images: useBaselinkerMedia ? (images || []) : [],
+                descriptionHtml: useBaselinkerMedia ? (descriptionHtml || '') : '',
+                features: useBaselinkerMedia
+                    ? (features || prev.features)
+                    : stripHeavyImagesFromFeatures(features || prev.features || {}, { preserveExplicitClear: false }),
                 videoUrl: videoUrl || prev.videoUrl,
                 stockErpUnits: stockErpUnits !== undefined ? stockErpUnits : prev.stockErpUnits,
                 stockWmsUnits: stockWmsUnits !== undefined ? stockWmsUnits : prev.stockWmsUnits,
@@ -2017,9 +2130,16 @@ export const UnifiedProductPipelineView = ({
             }));
             setFeaturesHydrationRev(r => r + 1);
             setLiveEan(newProductForm.ean);
+            setLiveTitle(name || '');
+            setEditorHtml(
+                useBaselinkerMedia && descriptionHtml && String(descriptionHtml).replace(/<[^>]*>/g, '').trim() !== ''
+                    ? { sekcja1: descriptionHtml, sekcja2: "", sekcja3: "", sekcja4: "", sekcja5: "", sekcja6: "", sekcjaTips: "", sekcja7: workspaceDefaultSekcja7 }
+                    : { sekcja1: "", sekcja2: "", sekcja3: "", sekcja4: "", sekcja5: "", sekcja6: "", sekcjaTips: "", sekcja7: workspaceDefaultSekcja7 }
+            );
+            setEditorKey(prev => prev + 1);
 
             // Logika biletów wizualnych dla Slotu 1:
-            // Jeśli pobrano <= 5 zdjęć: Slot 1 czeka na ręczny upload wysokiej jakości packshotu przez operatora.
+            // Jeśli pobrano <= 5 zdjęć (lub operator wybrał start bez mediów z BaseLinkera): Slot 1 czeka na ręczny upload wysokiej jakości packshotu.
             // Jeśli pobrano > 5 zdjęć: Karta była już poprawiona w Nexusie, przekazujemy pierwsze zdjęcie do Slotu 1.
             let autofillTickets = [];
             if (isModifiedCard) {
@@ -2496,6 +2616,16 @@ export const UnifiedProductPipelineView = ({
                                         </h2>
                                         <div className="flex items-center space-x-3">
                                             <button 
+                                                type="button"
+                                                onClick={handleClearContentAndPhotos}
+                                                disabled={isSavingDraft}
+                                                className="px-3 py-2 bg-slate-800 hover:bg-rose-950/70 text-rose-300 border border-rose-500/40 text-[10px] uppercase font-black tracking-widest rounded-md transition-all shadow-sm flex items-center disabled:opacity-50"
+                                                title="Usuwa na stałe wszystkie opisy HTML, zdjęcia oferty i zdjęcia etykiet (również z bazy)"
+                                            >
+                                                <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+                                                Wyczyść Opisy i Zdjęcia
+                                            </button>
+                                            <button 
                                                 onClick={handleSaveDraft} 
                                                 disabled={isSavingDraft} 
                                                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] uppercase font-black tracking-widest rounded-md transition-all shadow-md flex items-center disabled:opacity-50"
@@ -2641,8 +2771,7 @@ export const UnifiedProductPipelineView = ({
                                                                 <button
                                                                    type="button"
                                                                    onClick={() => {
-                                                                      const updated = { ...(newProductForm.features || {}) };
-                                                                      delete updated['Zdjęcie frontu opakowania'];
+                                                                      const updated = { ...(newProductForm.features || {}), 'Zdjęcie frontu opakowania': '', '_frontImageUrl': '' };
                                                                       setNewProductForm(prev => ({ ...prev, features: updated }));
                                                                    }}
                                                                    className="text-indigo-400 hover:text-rose-500 transition-colors"
@@ -2725,8 +2854,8 @@ export const UnifiedProductPipelineView = ({
                                                                    type="button"
                                                                    onClick={() => {
                                                                       const updated = { ...(newProductForm.features || {}) };
-                                                                      BACK_LABEL_SLOT_KEYS.forEach((k) => delete updated[k]);
-                                                                      BACK_LABEL_LEGACY_ALIAS_KEYS_FE.forEach((k) => delete updated[k]);
+                                                                      BACK_LABEL_SLOT_KEYS.forEach((k) => { updated[k] = ''; });
+                                                                      BACK_LABEL_LEGACY_ALIAS_KEYS_FE.forEach((k) => { updated[k] = ''; });
                                                                       setNewProductForm(prev => ({ ...prev, features: updated }));
                                                                    }}
                                                                    className="text-emerald-500 hover:text-rose-500 transition-colors text-[8px] font-black uppercase tracking-wider flex items-center"
@@ -2757,10 +2886,9 @@ export const UnifiedProductPipelineView = ({
                                                                             <button
                                                                                type="button"
                                                                                onClick={() => {
-                                                                                  const updated = { ...(newProductForm.features || {}) };
-                                                                                  delete updated[slot.key];
+                                                                                  const updated = { ...(newProductForm.features || {}), [slot.key]: '' };
                                                                                   const aliasKey = BACK_LABEL_LEGACY_ALIAS_KEYS_FE[slot.idx];
-                                                                                  if (aliasKey) delete updated[aliasKey];
+                                                                                  if (aliasKey) updated[aliasKey] = '';
                                                                                   setNewProductForm(prev => ({ ...prev, features: updated }));
                                                                                }}
                                                                                className="text-emerald-400 hover:text-rose-500 transition-colors"
@@ -2889,6 +3017,15 @@ export const UnifiedProductPipelineView = ({
                                                   {autofillEanLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin"/> : <Search className="w-4 h-4 mr-2"/> } {autofillEanLoading ? 'Szukam...' : 'Interpoluj EAN'}
                                                 </button>
                                               </div>
+                                              <label className="mt-2.5 flex items-center text-[10px] font-bold text-indigo-800 cursor-pointer select-none">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={skipBaselinkerMediaOnAutofill}
+                                                  onChange={e => setSkipBaselinkerMediaOnAutofill(e.target.checked)}
+                                                  className="mr-2 rounded accent-indigo-600 cursor-pointer w-3.5 h-3.5"
+                                                />
+                                                Bez starych zdjęć i opisu z BaseLinkera (pobierz tylko dane podstawowe)
+                                              </label>
                                            </div>
                                         </div>
                         
@@ -3883,15 +4020,22 @@ export const UnifiedProductPipelineView = ({
                                            {newProductForm.id && (
                                              <button type="button" onClick={async () => {
                                                  if(!window.confirm('Czy na pewno chcesz bezpowrotnie usunąć ten produkt z bazy PIM?')) return;
+                                                 isDeletingRef.current = true;
+                                                 skipNextAutosaveRef.current = true;
                                                  try {
-                                                    const res = await fetch(`${API_URL}/api/products/${newProductForm.id}`, {
+                                                    const deletedId = newProductForm.id;
+                                                    const deletedEan = newProductForm.ean || liveEan;
+                                                    const res = await fetch(`${API_URL}/api/products/${deletedId}`, {
                                                        method: 'DELETE',
                                                        headers: { 'Authorization': `Bearer ${token}` }
                                                     });
                                                     if(!res.ok) throw new Error('Błąd usuwania API');
+                                                    clearProductLocalDrafts(localStorage, { productId: deletedId, ean: deletedEan });
+                                                    if (setEditingProduct) setEditingProduct(null);
                                                     if (onClose) onClose();
                                                     if (fetchAppGlobalData) fetchAppGlobalData();
                                                  } catch (err) {
+                                                    isDeletingRef.current = false;
                                                     alert('Błąd podczas usuwania: ' + err.message);
                                                  }
                                              }} className="w-1/3 py-7 bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 font-black rounded-sm shadow-sm transition-all uppercase tracking-widest text-[11px] group flex items-center justify-center">

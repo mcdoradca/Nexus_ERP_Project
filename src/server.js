@@ -10,7 +10,9 @@ const { mergeFeaturesWithLabelPrecedence } = require('./modules/offer-optimizer-
 const {
     LIGHT_PRODUCT_MUTATION_SELECT,
     preserveExistingLabelImagesInFeatures,
-    hydrateCatalogThumbnailsForProducts
+    hydrateCatalogThumbnailsForProducts,
+    invalidateCatalogThumbCache,
+    cleanupProductPipelineArtifacts
 } = require('./utils/productPayloadGuard');
 
 async function normalizeFeaturesAgainstCategoryId(features, categoryId, productName = '') {
@@ -1305,6 +1307,13 @@ app.patch('/api/products/:id', authenticateToken, resolveWorkspaceContext, async
             delete dataToUpdate.images;
             delete dataToUpdate.imageUrl;
             delete dataToUpdate.descriptionHtml;
+        } else {
+            if (payload.imageUrl !== undefined) {
+                dataToUpdate.imageUrl = trimOrNull(payload.imageUrl);
+            }
+            if (payload.descriptionHtml !== undefined && typeof payload.descriptionHtml === 'string' && payload.descriptionHtml.trim() === '') {
+                dataToUpdate.descriptionHtml = null;
+            }
         }
         if (dataToUpdate.features && typeof dataToUpdate.features === 'object' && !Array.isArray(dataToUpdate.features)) {
             if (effectiveCatIdForNorm) {
@@ -1325,6 +1334,7 @@ app.patch('/api/products/:id', authenticateToken, resolveWorkspaceContext, async
             data: dataToUpdate,
             select: LIGHT_PRODUCT_MUTATION_SELECT
         });
+        invalidateCatalogThumbCache(req.params.id);
         
         EventBus.publish('PRODUCT_DATA_UPDATED', { product: updatedProduct, source: 'PIM_UI_UPDATE' });
         
@@ -1340,12 +1350,33 @@ app.delete('/api/products/:id', authenticateToken, resolveWorkspaceContext, asyn
     try {
         const ownedProduct = await prisma.product.findFirst({
             where: { id: req.params.id, workspaceId: req.workspaceId },
-            select: { id: true }
+            select: { id: true, ean: true, workspaceId: true }
         });
         if (!ownedProduct) return res.status(404).json({ error: 'Produkt nie istnieje w wybranym kliencie.' });
+
+        await prisma.campaign.updateMany({
+            where: { productId: ownedProduct.id },
+            data: { productId: null }
+        }).catch(() => {});
+
         await prisma.product.delete({ where: { id: ownedProduct.id } });
-        EventBus.publish('PRODUCT_DATA_UPDATED', { product: { id: req.params.id, deleted: true }, source: 'PIM_UI_DELETE' });
-        res.status(200).json({ status: 'Deleted' });
+        invalidateCatalogThumbCache(ownedProduct.id);
+
+        if (ownedProduct.ean) {
+            await prisma.agentQueue.deleteMany({
+                where: ownedProduct.workspaceId
+                    ? { workspaceId: ownedProduct.workspaceId, ean: ownedProduct.ean }
+                    : { ean: ownedProduct.ean }
+            }).catch(() => {});
+            cleanupProductPipelineArtifacts({
+                ean: ownedProduct.ean,
+                workspaceId: ownedProduct.workspaceId,
+                isDefaultWorkspace: Boolean(req.workspace?.isDefault)
+            });
+        }
+
+        EventBus.publish('PRODUCT_DATA_UPDATED', { product: { id: ownedProduct.id, ean: ownedProduct.ean, deleted: true }, source: 'PIM_UI_DELETE' });
+        res.status(200).json({ status: 'Deleted', id: ownedProduct.id, ean: ownedProduct.ean });
     } catch (error) {
         console.error("DELETE product error:", error);
         res.status(500).json({ error: 'Błąd usuwania produktu', details: error.message });

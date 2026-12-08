@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const {
     isInternalLabelImageKey,
     sanitizeClientCurrentFeatures
@@ -59,6 +61,12 @@ function preserveExistingLabelImagesInFeatures(existingFeatures = null, incoming
         if (!Object.prototype.hasOwnProperty.call(incomingObj, key)) {
             next[key] = val;
         } else if (incomingObj[key] === null || incomingObj[key] === '') {
+            delete next[key];
+        }
+    }
+
+    for (const [key, val] of Object.entries(next)) {
+        if (isInternalLabelImageKey(key) && (val === null || val === '')) {
             delete next[key];
         }
     }
@@ -190,6 +198,83 @@ function clearCatalogThumbCache() {
     catalogThumbCache.clear();
 }
 
+/**
+ * Unieważnia wpis miniatury konkretnego produktu w pamięci RAM po edycji lub usunięciu.
+ * @param {string|null|undefined} productId
+ */
+function invalidateCatalogThumbCache(productId) {
+    if (productId) {
+        catalogThumbCache.delete(productId);
+    }
+}
+
+/**
+ * Usuwa lokalne artefakty potoku Offer Optimizer V2 (pliki stanu JSON w logs/ i wyniki w output/)
+ * powiązane z usuwanym produktem, aby ponowne dodanie tego samego EAN nie wznawiało starych przebiegów.
+ * @param {Object} params
+ * @param {string|null} params.ean
+ * @param {string|null} [params.workspaceId]
+ * @param {boolean} [params.isDefaultWorkspace]
+ * @param {string|null} [params.logsDir]
+ * @param {string|null} [params.outputDir]
+ * @returns {{ removedLogs: string[], removedOutputs: string[] }}
+ */
+function cleanupProductPipelineArtifacts({
+    ean,
+    workspaceId = null,
+    isDefaultWorkspace = false,
+    logsDir = null,
+    outputDir = null
+} = {}) {
+    const cleanEan = String(ean || '').trim();
+    if (!cleanEan) {
+        return { removedLogs: [], removedOutputs: [] };
+    }
+
+    const wsTag = workspaceId ? String(workspaceId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) : '';
+    const allowLegacy = !workspaceId || Boolean(isDefaultWorkspace);
+    const resolvedLogsDir = logsDir || path.join(__dirname, '../modules/offer-optimizer-v2/logs');
+    const resolvedOutputDir = outputDir || path.join(__dirname, '../modules/offer-optimizer-v2/output');
+    const removedLogs = [];
+    const removedOutputs = [];
+
+    try {
+        if (fs.existsSync(resolvedLogsDir)) {
+            const scopedPrefix = wsTag ? `state_PL-${wsTag}-${cleanEan}-` : null;
+            const legacyPrefix = `state_PL-${cleanEan}-`;
+            const entries = fs.readdirSync(resolvedLogsDir);
+            for (const fileName of entries) {
+                if (!fileName.endsWith('.json')) continue;
+                const matchesScoped = Boolean(scopedPrefix && fileName.startsWith(scopedPrefix));
+                const matchesLegacy = Boolean(allowLegacy && fileName.startsWith(legacyPrefix));
+                if (!matchesScoped && !matchesLegacy) continue;
+                try {
+                    fs.unlinkSync(path.join(resolvedLogsDir, fileName));
+                    removedLogs.push(fileName);
+                } catch (_) {}
+            }
+        }
+    } catch (_) {}
+
+    try {
+        if (fs.existsSync(resolvedOutputDir)) {
+            const candidateNames = new Set();
+            if (wsTag) candidateNames.add(`offer_${wsTag}_${cleanEan}.json`);
+            if (allowLegacy) candidateNames.add(`offer_${cleanEan}.json`);
+            for (const fileName of candidateNames) {
+                const filePath = path.join(resolvedOutputDir, fileName);
+                if (!fs.existsSync(filePath)) continue;
+                try {
+                    fs.unlinkSync(filePath);
+                    removedOutputs.push(fileName);
+                } catch (_) {}
+            }
+        }
+    } catch (_) {}
+
+    return { removedLogs, removedOutputs };
+}
+
 module.exports = {
     LIGHT_PRODUCT_MUTATION_SELECT,
     preserveExistingLabelImagesInFeatures,
@@ -197,5 +282,7 @@ module.exports = {
     deduplicatePimGalleryAgainstDraft,
     resolveCatalogPreviewImageDataUrl,
     hydrateCatalogThumbnailsForProducts,
-    clearCatalogThumbCache
+    clearCatalogThumbCache,
+    invalidateCatalogThumbCache,
+    cleanupProductPipelineArtifacts
 };

@@ -37,7 +37,8 @@ const {
     LIGHT_PRODUCT_MUTATION_SELECT,
     preserveExistingLabelImagesInFeatures,
     deduplicateOfferDraftForStorage,
-    deduplicatePimGalleryAgainstDraft
+    deduplicatePimGalleryAgainstDraft,
+    invalidateCatalogThumbCache
 } = require('../../utils/productPayloadGuard');
 const workspaceService = require('../../services/workspace.service');
 const {
@@ -56,7 +57,7 @@ const EXPORT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString(
 // Magazyn pamięci dla asynchronicznych zadań Lifestyle AI z automatycznym czyszczeniem (TTL 15 min)
 const lifestyleJobs = new Map();
 
-setInterval(() => {
+const lifestyleCleanupTimer = setInterval(() => {
     const now = Date.now();
     for (const [jobId, job] of lifestyleJobs.entries()) {
         if (now - job.createdAt > 15 * 60 * 1000) {
@@ -64,6 +65,7 @@ setInterval(() => {
         }
     }
 }, 5 * 60 * 1000);
+if (typeof lifestyleCleanupTimer.unref === 'function') lifestyleCleanupTimer.unref();
 
 const startOptimization = async (req, res) => {
     try {
@@ -406,7 +408,10 @@ const saveDraft = async (req, res) => {
             }
         }
 
-        // Ochrona przed przypadkowym nadpisaniem istniejącego opisu pustymi sekcjami
+        const allowEmptyHtml = Boolean(req.body?.allowEmptyHtml || draftData.allowEmptyHtml);
+        const allowEmptyPhotos = Boolean(req.body?.allowEmptyPhotos || draftData.allowEmptyPhotos);
+
+        // Ochrona przed przypadkowym nadpisaniem istniejącego opisu pustymi sekcjami (chyba że jawnie zażądano wyczyszczenia)
         const hasIncomingHtml = draftData.htmlContent && (
             (typeof draftData.htmlContent === 'string' && draftData.htmlContent.replace(/<[^>]*>/g, '').trim() !== '') ||
             (typeof draftData.htmlContent === 'object' && ['sekcja1', 'sekcja2', 'sekcja3', 'sekcja4', 'sekcja5', 'sekcja6', 'sekcjaTips', 'sekcja7'].some(
@@ -415,12 +420,15 @@ const saveDraft = async (req, res) => {
         );
         const rawEffectiveHtmlContent = hasIncomingHtml
             ? draftData.htmlContent
-            : (existingDraft.htmlContent || draftData.htmlContent);
+            : (allowEmptyHtml
+                ? (draftData.htmlContent || { sekcja1: '', sekcja2: '', sekcja3: '', sekcja4: '', sekcja5: '', sekcja6: '', sekcjaTips: '', sekcja7: '' })
+                : (existingDraft.htmlContent || draftData.htmlContent));
         const effectiveHtmlContent = (rawEffectiveHtmlContent && typeof rawEffectiveHtmlContent === 'object' && typeof rawEffectiveHtmlContent.sekcja3 === 'string')
             ? { ...rawEffectiveHtmlContent, sekcja3: stripRawInciFooterFromSection3(rawEffectiveHtmlContent.sekcja3) }
             : rawEffectiveHtmlContent;
+        const htmlCleared = Boolean(allowEmptyHtml && !hasIncomingHtml);
 
-        // Ochrona przed przypadkowym nadpisaniem wygenerowanych zdjęć samymi pustymi placeholderami
+        // Ochrona przed przypadkowym nadpisaniem wygenerowanych zdjęć samymi pustymi placeholderami (chyba że jawnie zażądano wyczyszczenia)
         const incomingTickets = Array.isArray(draftData.visionTickets) && draftData.visionTickets.length > 0
             ? draftData.visionTickets
             : (Array.isArray(draftData.images) ? draftData.images : []);
@@ -431,14 +439,24 @@ const saveDraft = async (req, res) => {
         const existingTickets = Array.isArray(existingDraft.visionTickets) && existingDraft.visionTickets.length > 0
             ? existingDraft.visionTickets
             : (Array.isArray(existingDraft.images) ? existingDraft.images : []);
-        const effectiveTickets = hasIncomingValidPhotos ? incomingTickets : (existingTickets.length > 0 ? existingTickets : incomingTickets);
+        const effectiveTickets = hasIncomingValidPhotos
+            ? incomingTickets
+            : (allowEmptyPhotos
+                ? incomingTickets
+                : (existingTickets.length > 0 ? existingTickets : incomingTickets));
+        const photosCleared = Boolean(allowEmptyPhotos && !hasIncomingValidPhotos);
 
-        const mergedDraftData = deduplicateOfferDraftForStorage({
+        const rawMergedDraft = {
             ...existingDraft,
             ...draftData,
             htmlContent: effectiveHtmlContent,
-            visionTickets: effectiveTickets
-        });
+            visionTickets: effectiveTickets,
+            htmlCleared,
+            photosCleared
+        };
+        delete rawMergedDraft.allowEmptyHtml;
+        delete rawMergedDraft.allowEmptyPhotos;
+        const mergedDraftData = deduplicateOfferDraftForStorage(rawMergedDraft);
 
         const updatePayload = {
             offerDraft: mergedDraftData,
@@ -461,25 +479,33 @@ const saveDraft = async (req, res) => {
         if (mergedDraftData.title && typeof mergedDraftData.title === 'string' && mergedDraftData.title.trim() !== '') {
             updatePayload.name = mergedDraftData.title.trim();
         }
-        if (effectiveHtmlContent && hasIncomingHtml) {
+        if (htmlCleared) {
+            updatePayload.descriptionHtml = null;
+        } else if (effectiveHtmlContent && hasIncomingHtml) {
             const fullHtml = typeof effectiveHtmlContent === 'object'
                 ? Object.values(effectiveHtmlContent).join("")
                 : String(effectiveHtmlContent);
             updatePayload.descriptionHtml = fullHtml;
         }
-        if (Array.isArray(effectiveTickets) && effectiveTickets.length > 0) {
+        if (photosCleared) {
+            updatePayload.images = [];
+            updatePayload.imageUrl = null;
+        } else if (Array.isArray(effectiveTickets) && effectiveTickets.length > 0) {
             const imageUrls = effectiveTickets
                 .map(img => typeof img === 'string' ? img : (img.replacedUrl || img.url || img.originalUrl))
                 .filter(isValidOfferImageUrl);
+            const firstTicket = effectiveTickets[0];
+            const slot1RawUrl = typeof firstTicket === 'string'
+                ? firstTicket
+                : (firstTicket?.replacedUrl || firstTicket?.url || firstTicket?.originalUrl);
+            const validSlot1Url = isValidOfferImageUrl(slot1RawUrl) ? slot1RawUrl.trim() : null;
             if (imageUrls.length > 0) {
                 const { imageUrl: primaryImg, images: dedupedImages } = deduplicatePimGalleryAgainstDraft(
                     imageUrls,
                     true
                 );
                 updatePayload.images = dedupedImages;
-                if (primaryImg) {
-                    updatePayload.imageUrl = primaryImg;
-                }
+                updatePayload.imageUrl = allowEmptyPhotos ? validSlot1Url : (validSlot1Url || primaryImg || null);
             }
         }
 
@@ -545,6 +571,7 @@ const saveDraft = async (req, res) => {
             data: updatePayload,
             select: LIGHT_PRODUCT_MUTATION_SELECT
         });
+        invalidateCatalogThumbCache(existingProduct.id);
         
         EventBus.publish('PRODUCT_DATA_UPDATED', { product, source: 'OFFER_OPTIMIZER_SAVE' });
         
