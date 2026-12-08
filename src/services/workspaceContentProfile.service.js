@@ -205,6 +205,10 @@ const PACKAGING_FACT_FEATURE_KEYS = new Set([
     '_backImageUrl2',
     'Zdjęcie tyłu opakowania 3',
     '_backImageUrl3',
+    'Zdjęcie tyłu opakowania 4',
+    '_backImageUrl4',
+    'Zdjęcie tyłu opakowania 5',
+    '_backImageUrl5',
     'Zdjęcie frontu opakowania',
     '_frontImageUrl',
     'INFORMACJE O BEZPIECZEŃSTWIE'

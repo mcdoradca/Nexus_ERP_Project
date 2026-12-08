@@ -21,6 +21,7 @@ import {
   stripHeavyImagesFromFeatures,
   mergeLabelExtractionResponseIntoFeatures,
   BACK_LABEL_SLOT_KEYS,
+  BACK_LABEL_LEGACY_ALIAS_KEYS_FE,
   getBackLabelSlotsFromFeatures
 } from './utils/allegroParamFormatter';
 import { 
@@ -251,7 +252,7 @@ export const UnifiedProductPipelineView = ({
     const [labelOcrDiagnostics, setLabelOcrDiagnostics] = useState(null);
     const [showLabelSsotDetails, setShowLabelSsotDetails] = useState(false);
     const frontImageFileInputRef = useRef(null);
-    const backImageFileInputRefs = useRef([null, null, null]);
+    const backImageFileInputRefs = useRef(BACK_LABEL_SLOT_KEYS.map(() => null));
 
     // STANY EKSPORTU PARAMETRÓW ORAZ OPISU I ZDJĘĆ BEZPOŚREDNIO DO ALLEGRO REST API
     const [allegroAccounts, setAllegroAccounts] = useState([]);
@@ -313,7 +314,7 @@ export const UnifiedProductPipelineView = ({
                 return typeof val === 'string' && val.trim() ? val.trim() : '';
             });
         } else if (typeof overrideBackSlots === 'string' && overrideBackSlots.trim()) {
-            effectiveBackSlots = [overrideBackSlots.trim(), currentBackSlots[1], currentBackSlots[2]];
+            effectiveBackSlots = [overrideBackSlots.trim(), ...currentBackSlots.slice(1)];
         }
         const activeBackImages = effectiveBackSlots.filter(Boolean);
 
@@ -821,7 +822,7 @@ export const UnifiedProductPipelineView = ({
 
              const { offerDraft: _omitDraft, images: _omitImages, imageUrl: rawImgUrl, ...lightweightForm } = newProductForm;
              const safeFeatures = { ...(lightweightForm.features || {}) };
-             for (const bkKey of [...BACK_LABEL_SLOT_KEYS, '_backImageUrl', '_backImageUrl2', '_backImageUrl3', 'Zdjęcie frontu opakowania', '_frontImageUrl']) {
+             for (const bkKey of [...BACK_LABEL_SLOT_KEYS, ...BACK_LABEL_LEGACY_ALIAS_KEYS_FE, 'Zdjęcie frontu opakowania', '_frontImageUrl']) {
                  if (typeof safeFeatures[bkKey] === 'string' && safeFeatures[bkKey].startsWith('data:image')) {
                      delete safeFeatures[bkKey];
                  }
@@ -2615,15 +2616,20 @@ export const UnifiedProductPipelineView = ({
                         
                                         
                                         <div className="flex flex-col xl:flex-row gap-6 mb-6">
-                                           {/* Panel Skanera Etykiet Przód (1) + Tył i boki (3) (SSOT przed startem potoku) */}
+                                           {/* Panel Skanera Etykiet Przód (1) + Tył, Boki, Góra, Dół (5) (SSOT przed startem potoku) */}
                                            {(() => {
                                               const backSlots = getBackLabelSlotsFromFeatures(newProductForm?.features || {});
                                               const activeBackCount = backSlots.filter(Boolean).length;
                                               const backSlotConfigs = [
                                                  { idx: 0, key: BACK_LABEL_SLOT_KEYS[0], label: 'Tył', hint: 'Główny tył' },
                                                  { idx: 1, key: BACK_LABEL_SLOT_KEYS[1], label: 'Bok 1', hint: 'Lewy / bok' },
-                                                 { idx: 2, key: BACK_LABEL_SLOT_KEYS[2], label: 'Bok 2', hint: 'Prawy / bok' }
+                                                 { idx: 2, key: BACK_LABEL_SLOT_KEYS[2], label: 'Bok 2', hint: 'Prawy / bok' },
+                                                 { idx: 3, key: BACK_LABEL_SLOT_KEYS[3], label: 'Góra', hint: 'Wieczko / góra' },
+                                                 { idx: 4, key: BACK_LABEL_SLOT_KEYS[4], label: 'Dół', hint: 'Spód / dół' }
                                               ];
+                                              const backSidesCountLabel = activeBackCount === 1
+                                                 ? '1 ściankę'
+                                                 : (activeBackCount >= 2 && activeBackCount <= 4 ? `${activeBackCount} ścianki` : `${activeBackCount} ścianek`);
                                               return (
                                                  <div className="flex flex-col space-y-2 shrink-0">
                                                     <div className="flex flex-col sm:flex-row gap-3 items-stretch">
@@ -2705,13 +2711,13 @@ export const UnifiedProductPipelineView = ({
                                                           )}
                                                        </div>
 
-                                                       {/* Panel Tył + 2 Boki (3 sloty dla kartonów i opakowań wielościennych) */}
-                                                       <div className="w-full sm:w-[27rem] shrink-0 bg-emerald-50/60 border border-emerald-200 rounded-sm p-3 shadow-sm flex flex-col justify-between space-y-2">
+                                                       {/* Panel Tył + Boki + Góra + Dół (5 slotów dla kartonów i opakowań wielościennych łącznie z Frontem = 6 stron) */}
+                                                       <div className="w-full sm:flex-1 sm:min-w-[30rem] bg-emerald-50/60 border border-emerald-200 rounded-sm p-3 shadow-sm flex flex-col justify-between space-y-2">
                                                           <div className="w-full flex items-center justify-between border-b border-emerald-200 pb-2">
                                                              <div className="flex items-center space-x-2">
-                                                                <span className="text-[9px] font-black text-emerald-800 uppercase tracking-widest">Tył i boki opakowania</span>
+                                                                <span className="text-[9px] font-black text-emerald-800 uppercase tracking-widest">Pozostałe strony (Tył, Boki, Góra, Dół)</span>
                                                                 <span className="px-1.5 py-0.5 rounded-sm bg-emerald-100 border border-emerald-200 text-[8px] font-black text-emerald-800 tabular-nums">
-                                                                   {activeBackCount}/3
+                                                                   {activeBackCount}/5
                                                                 </span>
                                                              </div>
                                                              {activeBackCount > 0 && (
@@ -2720,20 +2726,18 @@ export const UnifiedProductPipelineView = ({
                                                                    onClick={() => {
                                                                       const updated = { ...(newProductForm.features || {}) };
                                                                       BACK_LABEL_SLOT_KEYS.forEach((k) => delete updated[k]);
-                                                                      delete updated['_backImageUrl'];
-                                                                      delete updated['_backImageUrl2'];
-                                                                      delete updated['_backImageUrl3'];
+                                                                      BACK_LABEL_LEGACY_ALIAS_KEYS_FE.forEach((k) => delete updated[k]);
                                                                       setNewProductForm(prev => ({ ...prev, features: updated }));
                                                                    }}
                                                                    className="text-emerald-500 hover:text-rose-500 transition-colors text-[8px] font-black uppercase tracking-wider flex items-center"
-                                                                   title="Usuń wszystkie zdjęcia tyłu i boków"
+                                                                   title="Usuń wszystkie zdjęcia pozostałych stron (Tył, Boki, Góra, Dół)"
                                                                 >
                                                                    <X className="w-3.5 h-3.5 mr-0.5" /> Wyczyść
                                                                 </button>
                                                              )}
                                                           </div>
 
-                                                          <div className="grid grid-cols-3 gap-2 w-full">
+                                                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 w-full">
                                                              {backSlotConfigs.map((slot) => {
                                                                 const slotImg = backSlots[slot.idx];
                                                                 const safeSlotSrc = getSafeImageSrc(slotImg);
@@ -2755,9 +2759,8 @@ export const UnifiedProductPipelineView = ({
                                                                                onClick={() => {
                                                                                   const updated = { ...(newProductForm.features || {}) };
                                                                                   delete updated[slot.key];
-                                                                                  if (slot.idx === 0) delete updated['_backImageUrl'];
-                                                                                  if (slot.idx === 1) delete updated['_backImageUrl2'];
-                                                                                  if (slot.idx === 2) delete updated['_backImageUrl3'];
+                                                                                  const aliasKey = BACK_LABEL_LEGACY_ALIAS_KEYS_FE[slot.idx];
+                                                                                  if (aliasKey) delete updated[aliasKey];
                                                                                   setNewProductForm(prev => ({ ...prev, features: updated }));
                                                                                }}
                                                                                className="text-emerald-400 hover:text-rose-500 transition-colors"
@@ -2812,15 +2815,15 @@ export const UnifiedProductPipelineView = ({
                                                                 disabled={activeBackCount === 0 || isExtractingBackLabel || isExtractingFrontLabel || isExtractingBothLabels}
                                                                 onClick={() => handleExtractLabels('back')}
                                                                 className="w-full py-1.5 px-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-sm text-[9px] font-black uppercase tracking-wider transition-colors flex items-center justify-center"
-                                                                title="Odczytaj łącznie Skład/INCI, Ostrzeżenia CLP i Sposób użycia ze wszystkich wgranych zdjęć tyłu i boków"
+                                                                title="Odczytaj łącznie Skład/INCI, Ostrzeżenia CLP, Sposób użycia i parametry ze wszystkich wgranych zdjęć (Tył, Boki, Góra, Dół)"
                                                              >
                                                                 {isExtractingBackLabel ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <Sparkles className="w-3 h-3 mr-1" />}
                                                                 {isExtractingBackLabel
-                                                                   ? `Skanuję ${activeBackCount} ${activeBackCount === 1 ? 'ściankę' : 'ścianki'}...`
-                                                                   : (activeBackCount <= 1 ? `Skanuj Tył (${activeBackCount}/3)` : `Skanuj Tył i boki (${activeBackCount}/3)`)}
+                                                                   ? `Skanuję ${backSidesCountLabel}...`
+                                                                   : (activeBackCount <= 1 ? `Skanuj Tył (${activeBackCount}/5)` : `Skanuj pozostałe strony (${activeBackCount}/5)`)}
                                                              </button>
                                                              <div className="text-[8px] font-semibold text-emerald-700 text-center leading-tight">
-                                                                Wgraj 1–3 zdjęcia (możesz zaznaczyć kilka plików naraz), a następnie kliknij Skanuj.
+                                                                Wgraj 1–5 zdjęć (Tył, Boki, Góra, Dół — możesz zaznaczyć kilka plików naraz), a następnie kliknij Skanuj.
                                                              </div>
                                                           </div>
                                                        </div>
@@ -2831,10 +2834,10 @@ export const UnifiedProductPipelineView = ({
                                                        disabled={isExtractingBothLabels || isExtractingFrontLabel || isExtractingBackLabel}
                                                        onClick={() => handleExtractLabels('both')}
                                                        className="w-full py-2 px-3 bg-gradient-to-r from-indigo-600 to-emerald-600 hover:from-indigo-700 hover:to-emerald-700 disabled:opacity-50 text-white rounded-sm text-[10px] font-black uppercase tracking-widest shadow-sm transition-all flex items-center justify-center"
-                                                       title="Uruchamia sekwencyjnie skan frontu (MEDIA_RESOLUTION_HIGH) i wszystkich zdjęć tyłu/boków (z wycinkami ROI i auto-eskalacją Pro)"
+                                                       title="Uruchamia sekwencyjnie skan frontu (MEDIA_RESOLUTION_HIGH) i do 5 pozostałych ścianek opakowania (Tył, Boki, Góra, Dół)"
                                                     >
                                                        {isExtractingBothLabels ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 mr-1.5" />}
-                                                       {isExtractingBothLabels ? 'Skanuję Przód + Tył i boki (OCR High-Res)...' : 'Skanuj Przód + Tył i boki (AI SSOT)'}
+                                                       {isExtractingBothLabels ? 'Skanuję wszystkie 6 stron opakowania (OCR High-Res)...' : 'Skanuj wszystkie 6 stron (AI SSOT)'}
                                                     </button>
 
                                                     {labelOcrDiagnostics && (

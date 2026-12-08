@@ -854,16 +854,20 @@ export function syncLinkedFeatureOnEdit(features = {}, editedKey = '', newValue 
 export const BACK_LABEL_SLOT_KEYS = [
     'Zdjęcie tyłu opakowania',
     'Zdjęcie tyłu opakowania 2',
-    'Zdjęcie tyłu opakowania 3'
+    'Zdjęcie tyłu opakowania 3',
+    'Zdjęcie tyłu opakowania 4',
+    'Zdjęcie tyłu opakowania 5'
 ];
 
 export const BACK_LABEL_LEGACY_ALIAS_KEYS_FE = [
     '_backImageUrl',
     '_backImageUrl2',
-    '_backImageUrl3'
+    '_backImageUrl3',
+    '_backImageUrl4',
+    '_backImageUrl5'
 ];
 
-export const INTERNAL_LABEL_IMAGE_KEY_RE_FE = /^(?:zdjęcie\s+(?:frontu|tyłu)\s+opakowania(?:\s*[23])?|zdjecie\s+(?:frontu|tylu)\s+opakowania(?:\s*[23])?|_frontimageurl|_backimageurl[23]?|frontimageurl|backimageurl[23]?|zdjęcie\s+tyłu(?:\s*[23])?|zdjecie\s+tylu(?:\s*[23])?)$/i;
+export const INTERNAL_LABEL_IMAGE_KEY_RE_FE = /^(?:zdjęcie\s+(?:frontu|tyłu)\s+opakowania(?:\s*[2-5])?|zdjecie\s+(?:frontu|tylu)\s+opakowania(?:\s*[2-5])?|_frontimageurl|_backimageurl[2-5]?|frontimageurl|backimageurl[2-5]?|zdjęcie\s+tyłu(?:\s*[2-5])?|zdjecie\s+tylu(?:\s*[2-5])?)$/i;
 
 export function getBackLabelSlotsFromFeatures(features = {}) {
     const feats = (features && typeof features === 'object' && !Array.isArray(features)) ? features : {};
@@ -932,12 +936,8 @@ const FRONT_SCAN_PROTECTED_BACK_KEYS_FE = new Set([
     'Liczba prań (Etykieta)',
     'pH (Etykieta)',
     'Producent',
-    'Zdjęcie tyłu opakowania',
-    'Zdjęcie tyłu opakowania 2',
-    'Zdjęcie tyłu opakowania 3',
-    '_backImageUrl',
-    '_backImageUrl2',
-    '_backImageUrl3'
+    ...BACK_LABEL_SLOT_KEYS,
+    ...BACK_LABEL_LEGACY_ALIAS_KEYS_FE
 ]);
 
 export function stripHeavyImagesFromFeatures(features = {}) {

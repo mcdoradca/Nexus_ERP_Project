@@ -214,49 +214,75 @@ test('ADR-0205: sanitizeClientCurrentFeatures i frontend mergeLabelExtractionRes
     assert.equal(mergedAfterBack['Pojemność'], '0.9');
 });
 
-test('ADR-0206: 3 sloty zdjęć tyłu/boków — helpery SSOT, zachowanie w trybie front oraz bezstratne scalanie UI', async () => {
+test('ADR-0206 / ADR-0220: 5 slotów pozostałych stron (Tył, Bok 1, Bok 2, Góra, Dół) — helpery SSOT, zachowanie w trybie front oraz bezstratne scalanie UI', async () => {
     assert.deepEqual(BACK_LABEL_IMAGE_KEYS, [
         'Zdjęcie tyłu opakowania',
         'Zdjęcie tyłu opakowania 2',
-        'Zdjęcie tyłu opakowania 3'
+        'Zdjęcie tyłu opakowania 3',
+        'Zdjęcie tyłu opakowania 4',
+        'Zdjęcie tyłu opakowania 5'
     ]);
     assert.equal(isInternalLabelImageKey('Zdjęcie tyłu opakowania 2'), true);
     assert.equal(isInternalLabelImageKey('Zdjęcie tyłu opakowania 3'), true);
+    assert.equal(isInternalLabelImageKey('Zdjęcie tyłu opakowania 4'), true);
+    assert.equal(isInternalLabelImageKey('Zdjęcie tyłu opakowania 5'), true);
     assert.equal(isInternalLabelImageKey('_backImageUrl2'), true);
     assert.equal(isInternalLabelImageKey('_backImageUrl3'), true);
+    assert.equal(isInternalLabelImageKey('_backImageUrl4'), true);
+    assert.equal(isInternalLabelImageKey('_backImageUrl5'), true);
 
-    const featWith3Sides = {
+    const featWith5Sides = {
         'Zdjęcie frontu opakowania': 'data:image/jpeg;base64,FRONT',
         'Zdjęcie tyłu opakowania': 'data:image/jpeg;base64,SIDE1',
         'Zdjęcie tyłu opakowania 2': 'data:image/jpeg;base64,SIDE2',
         'Zdjęcie tyłu opakowania 3': 'data:image/jpeg;base64,SIDE3',
+        'Zdjęcie tyłu opakowania 4': 'data:image/jpeg;base64,TOP',
+        'Zdjęcie tyłu opakowania 5': 'data:image/jpeg;base64,BOTTOM',
         'Skład/INCI': '5-15% Oxygen-based bleaching agents',
         'Producent': 'Procter & Gamble'
     };
 
     assert.deepEqual(
-        extractBackLabelSlotsFromFeatures(featWith3Sides),
-        ['data:image/jpeg;base64,SIDE1', 'data:image/jpeg;base64,SIDE2', 'data:image/jpeg;base64,SIDE3']
+        extractBackLabelSlotsFromFeatures(featWith5Sides),
+        [
+            'data:image/jpeg;base64,SIDE1',
+            'data:image/jpeg;base64,SIDE2',
+            'data:image/jpeg;base64,SIDE3',
+            'data:image/jpeg;base64,TOP',
+            'data:image/jpeg;base64,BOTTOM'
+        ]
     );
     assert.deepEqual(
-        collectBackLabelImagesFromFeatures(featWith3Sides),
-        ['data:image/jpeg;base64,SIDE1', 'data:image/jpeg;base64,SIDE2', 'data:image/jpeg;base64,SIDE3']
+        collectBackLabelImagesFromFeatures(featWith5Sides),
+        [
+            'data:image/jpeg;base64,SIDE1',
+            'data:image/jpeg;base64,SIDE2',
+            'data:image/jpeg;base64,SIDE3',
+            'data:image/jpeg;base64,TOP',
+            'data:image/jpeg;base64,BOTTOM'
+        ]
     );
 
-    const cleaned = sanitizeClientCurrentFeatures(featWith3Sides);
+    const cleaned = sanitizeClientCurrentFeatures(featWith5Sides);
     assert.equal(cleaned['Zdjęcie tyłu opakowania'], undefined);
     assert.equal(cleaned['Zdjęcie tyłu opakowania 2'], undefined);
     assert.equal(cleaned['Zdjęcie tyłu opakowania 3'], undefined);
+    assert.equal(cleaned['Zdjęcie tyłu opakowania 4'], undefined);
+    assert.equal(cleaned['Zdjęcie tyłu opakowania 5'], undefined);
     assert.equal(cleaned['Skład/INCI'], '5-15% Oxygen-based bleaching agents');
 
-    const { updatedFeatures: afterFront } = mergeFrontScanFeaturesSafely(featWith3Sides, {
+    const { updatedFeatures: afterFront } = mergeFrontScanFeaturesSafely(featWith5Sides, {
         'Nazwa produktu (Etykieta Front)': 'Dash Polvere Lavatrice',
         'Zdjęcie tyłu opakowania 2': 'SHOULD_NOT_OVERWRITE',
-        'Zdjęcie tyłu opakowania 3': 'SHOULD_NOT_OVERWRITE'
+        'Zdjęcie tyłu opakowania 3': 'SHOULD_NOT_OVERWRITE',
+        'Zdjęcie tyłu opakowania 4': 'SHOULD_NOT_OVERWRITE',
+        'Zdjęcie tyłu opakowania 5': 'SHOULD_NOT_OVERWRITE'
     });
     assert.equal(afterFront['Zdjęcie tyłu opakowania'], 'data:image/jpeg;base64,SIDE1');
     assert.equal(afterFront['Zdjęcie tyłu opakowania 2'], 'data:image/jpeg;base64,SIDE2');
     assert.equal(afterFront['Zdjęcie tyłu opakowania 3'], 'data:image/jpeg;base64,SIDE3');
+    assert.equal(afterFront['Zdjęcie tyłu opakowania 4'], 'data:image/jpeg;base64,TOP');
+    assert.equal(afterFront['Zdjęcie tyłu opakowania 5'], 'data:image/jpeg;base64,BOTTOM');
 
     const moduleUrl = pathToFileURL(
         path.resolve(__dirname, '../../../../frontend/src/views/OfferOptimizer/utils/allegroParamFormatter.js')
@@ -266,23 +292,28 @@ test('ADR-0206: 3 sloty zdjęć tyłu/boków — helpery SSOT, zachowanie w tryb
     assert.deepEqual(
         fmt.getBackLabelSlotsFromFeatures({
             'Zdjęcie tyłu opakowania': 'IMG1',
-            'Zdjęcie tyłu opakowania 3': 'IMG3'
+            'Zdjęcie tyłu opakowania 3': 'IMG3',
+            'Zdjęcie tyłu opakowania 5': 'IMG5'
         }),
-        ['IMG1', '', 'IMG3']
+        ['IMG1', '', 'IMG3', '', 'IMG5']
     );
 
-    const stripped = fmt.stripHeavyImagesFromFeatures(featWith3Sides);
+    const stripped = fmt.stripHeavyImagesFromFeatures(featWith5Sides);
     assert.equal(stripped['Zdjęcie tyłu opakowania 2'], undefined);
     assert.equal(stripped['Zdjęcie tyłu opakowania 3'], undefined);
+    assert.equal(stripped['Zdjęcie tyłu opakowania 4'], undefined);
+    assert.equal(stripped['Zdjęcie tyłu opakowania 5'], undefined);
     assert.equal(stripped['Producent'], 'Procter & Gamble');
 
-    // Usunięcie slotu 2 i dodanie slotów 1+3 przy skanie tyłu/boków
+    // Usunięcie slotu 2 i zachowanie slotów 1, 3, 4 (Góra), 5 (Dół) przy skanie
     const afterBackScan = fmt.mergeLabelExtractionResponseIntoFeatures(
         {
             'Zdjęcie frontu opakowania': 'FRONT_IMG',
             'Zdjęcie tyłu opakowania': 'OLD1',
             'Zdjęcie tyłu opakowania 2': 'OLD2',
-            'Zdjęcie tyłu opakowania 3': 'OLD3'
+            'Zdjęcie tyłu opakowania 3': 'OLD3',
+            'Zdjęcie tyłu opakowania 4': 'OLD4',
+            'Zdjęcie tyłu opakowania 5': 'OLD5'
         },
         {
             found: true,
@@ -292,7 +323,7 @@ test('ADR-0206: 3 sloty zdjęć tyłu/boków — helpery SSOT, zachowanie w tryb
         },
         {
             mode: 'back',
-            overrideBackSlots: ['NEW1', '', 'NEW3'],
+            overrideBackSlots: ['NEW1', '', 'NEW3', 'NEW4', 'NEW5'],
             allegroSchema: SCHEMA_SAMPLE,
             productName: 'Dash Proszek do prania'
         }
@@ -301,15 +332,17 @@ test('ADR-0206: 3 sloty zdjęć tyłu/boków — helpery SSOT, zachowanie w tryb
     assert.equal(afterBackScan['Zdjęcie tyłu opakowania'], 'NEW1');
     assert.equal(afterBackScan['Zdjęcie tyłu opakowania 2'], undefined);
     assert.equal(afterBackScan['Zdjęcie tyłu opakowania 3'], 'NEW3');
+    assert.equal(afterBackScan['Zdjęcie tyłu opakowania 4'], 'NEW4');
+    assert.equal(afterBackScan['Zdjęcie tyłu opakowania 5'], 'NEW5');
 
-    // Kolejny skan przodu nie kasuje żadnego ze slotów tyłu/boków
+    // Kolejny skan przodu nie kasuje żadnego ze slotów tyłu/boków/góry/dołu
     const afterFollowUpFront = fmt.mergeLabelExtractionResponseIntoFeatures(
         afterBackScan,
         {
             found: true,
             mode: 'front',
             appliedFeatures: { 'Nazwa produktu (Etykieta Front)': 'Dash Polvere' },
-            removedKeys: ['Zdjęcie tyłu opakowania 3']
+            removedKeys: ['Zdjęcie tyłu opakowania 5']
         },
         {
             mode: 'front',
@@ -321,4 +354,6 @@ test('ADR-0206: 3 sloty zdjęć tyłu/boków — helpery SSOT, zachowanie w tryb
     assert.equal(afterFollowUpFront['Zdjęcie frontu opakowania'], 'NEW_FRONT_IMG');
     assert.equal(afterFollowUpFront['Zdjęcie tyłu opakowania'], 'NEW1');
     assert.equal(afterFollowUpFront['Zdjęcie tyłu opakowania 3'], 'NEW3');
+    assert.equal(afterFollowUpFront['Zdjęcie tyłu opakowania 4'], 'NEW4');
+    assert.equal(afterFollowUpFront['Zdjęcie tyłu opakowania 5'], 'NEW5');
 });

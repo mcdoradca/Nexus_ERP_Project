@@ -714,18 +714,29 @@ async function extractFrontPackFeatures(imageUrlOrCandidates, ean = null, onLog 
     }
 }
 
+const MAX_BACK_LABEL_SIDES = 5;
+const BACK_SIDE_FULL_TITLES = [
+    'TYŁ OPAKOWANIA',
+    'BOK 1 / DODATKOWA ŚCIANKA',
+    'BOK 2 / DODATKOWA ŚCIANKA',
+    'GÓRA / WIECZKO OPAKOWANIA',
+    'DÓŁ / SPÓD OPAKOWANIA'
+];
+const BACK_SIDE_SHORT_LABELS = ['Tył', 'Bok 1', 'Bok 2', 'Góra', 'Dół'];
+
 const BACK_PACK_INCI_PROMPT = `Jesteś eksperckim analitykiem etykiet produktów konsumenckich i chemii gospodarczej (kosmetyki, detergenty, środki czyszczące, artykuły gospodarstwa domowego).
-Twoim zadaniem jest zbadanie przesłanego zdjęcia lub zestawu 1–3 zdjęć tyłu i boków opakowania (np. kartonu proszku opisanego na 3 ściankach: tył + bok 1 + bok 2) i precyzyjne odczytanie 3 kluczowych sekcji informacyjnych ze wszystkich dostarczonych ścianek łącznie:
+Twoim zadaniem jest zbadanie przesłanego zdjęcia lub zestawu 1–5 zdjęć pozostałych ścianek opakowania (np. kartonu lub słoika/butelki opisanego nawet na wszystkich 6 stronach: przód + tył + bok 1 + bok 2 + góra/wieczko + dół/spód) i precyzyjne odczytanie 3 kluczowych sekcji informacyjnych oraz pełnych danych technicznych ze wszystkich dostarczonych ścianek łącznie:
 1. SKŁAD (INCI / Składniki / Ingredients / Composizione chimica / Inhaltsstoffe / skład detergentu wg Rozp. WE 648/2004 / substancje czynne CLP).
 2. OSTRZEŻENIA BEZPIECZEŃSTWA (Hasło ostrzegawcze UWAGA / NIEBEZPIECZEŃSTWO / ATTENZIONE / PERICOLO, zwroty H, zwroty P, zwroty EUH, wymagane środki ochrony indywidualnej np. rękawice ochronne, ochrona oczu, ostrzeżenia o nierozpylaniu lub niemieszaniu z innymi środkami).
 3. SPOSÓB UŻYCIA (Instrukcja stosowania, dozowanie, czas działania, spłukiwanie, zalecenia aplikacyjne i wykluczenia powierzchni z etykiety).
 
 ZASADY ANALIZY (DOKTRYNA ZAMKNIĘTEGO ŚWIATA – ZERO ZGADYWANIA):
-1. JEŚLI NA ŻADNYM Z PRZESŁANYCH ZDJĘĆ NIE MA TYLNEJ ANI BOCZNEJ ETYKIETY INFORMACYJNEJ (jest to wyłącznie front opakowania bez instrukcji/składu/ostrzeżeń lub tekst jest całkowicie nieczytelny):
+1. JEŚLI NA ŻADNYM Z PRZESŁANYCH ZDJĘĆ NIE MA ŻADNEJ TYLNEJ, BOCZNEJ, GÓRNEJ ANI DOLNEJ ETYKIETY INFORMACYJNEJ (jest to wyłącznie czysty front bez instrukcji/składu/ostrzeżeń/parametrów lub tekst jest całkowicie nieczytelny):
    - Ustaw: "has_ingredients_label": false
    - Ustaw: "has_back_label": false
    - Ustaw: "inci": null, "raw_composition_text": null, "warnings": null, "usage_instructions": null
-   - Jeśli otrzymasz kilka zdjęć różnych ścianek opakowania (np. tył oraz bok 1 i bok 2 kartonu), przeanalizuj WSZYSTKIE zdjęcia łącznie i połącz odnalezione na różnych ściankach informacje (np. skład z boku 1, tabelę dozowania z tyłu, ostrzeżenia CLP i dane producenta z boku 2) w jeden spójny, pozbawiony duplikatów wynik JSON.
+   - Jeśli otrzymasz kilka zdjęć różnych ścianek opakowania (np. tył, bok 1, bok 2, góra/wieczko oraz dół/spód opakowania), przeanalizuj WSZYSTKIE zdjęcia łącznie i połącz odnalezione na różnych ściankach informacje (np. skład z boku 1 lub dołu, tabelę dozowania z tyłu, ostrzeżenia CLP i dane producenta z boku 2, nadruk/instrukcję z wieczka lub kod EAN/PAO/pojemność ze spodu) w jeden spójny, pozbawiony duplikatów wynik JSON.
+   - NADRUKI NA GÓRZE (WIECZKO) I DOLE (SPÓD): Uważnie sprawdzaj zdjęcia oznaczone jako GÓRA / WIECZKO oraz DÓŁ / SPÓD — producenci często umieszczają tam kod kreskowy EAN, symbol PAO, pojemność/wagę netto, kod UFI, kraj pochodzenia, dane producenta, a nawet pełną listę INCI lub instrukcję otwierania/użycia.
    - ETYKIETA CYLINDRYCZNA / ZDJĘCIE PANORAMICZNE: Jeśli w pakiecie załączono obraz oznaczony jako "ZDJĘCIE PANORAMICZNE" lub "ZBLIŻENIE PANORAMICZNE" (płaskie rozwinięcie okrągłej puszki lub butelki złożone z kilku ujęć), traktuj go jako główne, ciągłe źródło pełnych wierszy tekstu (zwłaszcza długich akapitów INGREDIENTS / Composizione chimica, AVVERTENZE / CLP, sposobu użycia i danych producenta), a oryginalne kadry wykorzystuj do weryfikacji liter na łączeniu. Odczytuj również napisy obrócone pionowo o 90° wzdłuż krawędzi etykiety (np. "Made in Italy", "TESTATO DERMATOLOGICAMENTE", kody recyklingu ALU 41 / PP 5).
 
 2. EKSTRAKCJA SKŁADU ("inci" oraz "raw_composition_text"):
@@ -868,7 +879,7 @@ const backPackInciSchema = {
     required: ["has_ingredients_label", "inci"]
 };
 
-const MAX_MULTIMODAL_BASE64_CHARS = 14 * 1024 * 1024;
+const MAX_MULTIMODAL_BASE64_CHARS = 18 * 1024 * 1024;
 
 /**
  * Buduje paczkę obrazów w granicach limitu rozmiaru żądania Gemini:
@@ -1309,7 +1320,7 @@ function buildBackPackParsedOutput(result, {
 /**
  * Skanuje zdjęcia produktu (tył oraz opcjonalnie boki opakowania) za pomocą Gemini 3.8 Flash Vision
  * w celu ekstrakcji: Składu/INCI, Ostrzeżeń bezpieczeństwa (CLP/GPSR/BHP) oraz Sposobu użycia.
- * W trybie `options.combineAllImages: true` analizuje do 3 dedykowanych zdjęć ścianek łącznie w jednym wywołaniu.
+ * W trybie `options.combineAllImages: true` analizuje do 5 dedykowanych zdjęć ścianek (Tył, Boki, Góra, Dół) łącznie w jednym wywołaniu.
  * @param {Array<string>|string} imageUrlOrCandidates - Zdjęcia produktu (tył / boki opakowania)
  * @param {string|null} ean - Kod EAN
  * @param {Function} onLog - Callback logowania
@@ -1362,13 +1373,13 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
 
     const prefetchedSideBuffers = new Map();
 
-    // Tryb holistyczny (1-3 ścianki tyłu/boków analizowane łącznie w jednym wywołaniu Vision)
+    // Tryb holistyczny (1-5 pozostałych ścianek: tył, boki, góra, dół analizowane łącznie w jednym wywołaniu Vision)
     if (options?.combineAllImages === true && candidateUrls.length > 1) {
-        const sideUrls = candidateUrls.slice(0, 3);
+        const sideUrls = candidateUrls.slice(0, MAX_BACK_LABEL_SIDES);
         const fetchedSides = [];
         for (let i = 0; i < sideUrls.length; i++) {
             const sideUrl = sideUrls[i];
-            const sideLabel = ` (Ścianka ${i + 1}/${sideUrls.length})`;
+            const sideLabel = ` (${BACK_SIDE_SHORT_LABELS[i] || `Ścianka ${i + 1}`} ${i + 1}/${sideUrls.length})`;
             try {
                 onLog(`[VISION BACK-PACK OCR] Pobieranie zdjęcia${sideLabel} dla EAN: ${ean || 'N/A'}...`);
                 const bufRes = await fetchImageBuffer(sideUrl, 15000, onLog);
@@ -1390,7 +1401,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
 
         if (fetchedSides.length > 1) {
             try {
-                onLog(`[VISION BACK-PACK OCR] Analiza holistyczna Flash HIGH dla ${fetchedSides.length} ścianek opakowania (Tył + boki)...`);
+                onLog(`[VISION BACK-PACK OCR] Analiza holistyczna Flash HIGH dla ${fetchedSides.length} ścianek opakowania (Tył, Boki, Góra, Dół)...`);
                 const preparedSides = [];
                 const fullImages = [];
                 const dosageCrops = [];
@@ -1400,7 +1411,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                     const side = fetchedSides[i];
                     const prep = await prepareBackLabelImageSet(side.buffer, side.mimeType);
                     preparedSides.push(prep);
-                    const sideTitle = i === 0 ? 'TYŁ OPAKOWANIA' : `BOK ${i} / DODATKOWA ŚCIANKA`;
+                    const sideTitle = BACK_SIDE_FULL_TITLES[i] || `ŚCIANKA ${i + 1} / DODATKOWA`;
                     fullImages.push({
                         ...prep.fullImage,
                         label: `ZDJĘCIE ${i + 1} (${sideTitle} — PEŁNY KADR):`
@@ -1455,7 +1466,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                 const cylinderPromptNote = stitchRes?.stitched
                     ? `\nUWAGA GEOMETRIA CYLINDRYCZNA: Pierwsze 2 obrazy to rozwinięta płaska panorama oraz powiększona strefa dolna złożone z ${stitchRes.imagesStitched} obróconych ujęć puszki/butelki (kolejność [${stitchRes.order.join('->')}]), a kolejne to oryginalne kadry do weryfikacji.`
                     : '';
-                const backPromptText = `Przeanalizuj łącznie wszystkie ${fetchedSides.length} załączone ścianki tyłu i boków opakowania (EAN: ${ean || 'N/A'}) i połącz odczytane dane w jeden spójny wynik JSON zgodnie z instrukcjami systemowymi.${cylinderPromptNote}${frontContextNote}`;
+                const backPromptText = `Przeanalizuj łącznie wszystkie ${fetchedSides.length} załączone ścianki opakowania (tył, boki, góra, dół — EAN: ${ean || 'N/A'}) i połącz odczytane dane w jeden spójny wynik JSON zgodnie z instrukcjami systemowymi.${cylinderPromptNote}${frontContextNote}`;
 
                 let { result, usage } = await aiWrapper.callAgentWithTelemetry({
                     agentId: '0',
@@ -1533,7 +1544,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                         mimeType: s.mimeType,
                         base64: s.base64,
                         url: s.url,
-                        label: i === 0 ? 'Tył' : `Bok ${i}`
+                        label: BACK_SIDE_SHORT_LABELS[i] || `Ścianka ${i + 1}`
                     }));
                     const hasAnyData = Boolean(
                         parsed.validInci ||
@@ -1730,6 +1741,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
 }
 
 module.exports = {
+    MAX_BACK_LABEL_SIDES,
     extractFrontPackFeatures,
     extractInciFromBackPack,
     fetchImageBuffer,

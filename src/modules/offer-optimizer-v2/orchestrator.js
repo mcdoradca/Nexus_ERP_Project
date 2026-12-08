@@ -1003,12 +1003,17 @@ class Orchestrator {
             });
         }
         if (Array.isArray(this._backImageAssets) && this._backImageAssets.length > 0) {
+            const auditSideLabels = [
+                'ZDJĘCIE TYŁU / KONTRETYKIETY (SKŁAD, CLP, SPOSÓB UŻYCIA)',
+                'ZDJĘCIE BOKU 1 / KONTRETYKIETY (SKŁAD, CLP, SPOSÓB UŻYCIA)',
+                'ZDJĘCIE BOKU 2 / KONTRETYKIETY (SKŁAD, CLP, SPOSÓB UŻYCIA)',
+                'ZDJĘCIE GÓRY / WIECZKA OPAKOWANIA (NADRUKI, INSTRUKCJE, KOD, OSTRZEŻENIA)',
+                'ZDJĘCIE DOŁU / SPODU OPAKOWANIA (EAN, PAO, UFI, SKŁAD, PRODUCENT)'
+            ];
             this._backImageAssets.forEach((asset, idx) => {
                 if (asset?.base64) {
                     auditImages.push({
-                        label: idx === 0
-                            ? 'ZDJĘCIE TYŁU / KONTRETYKIETY (SKŁAD, CLP, SPOSÓB UŻYCIA)'
-                            : `ZDJĘCIE BOKU ${idx} / KONTRETYKIETY (SKŁAD, CLP, SPOSÓB UŻYCIA)`,
+                        label: auditSideLabels[idx] || `ZDJĘCIE ŚCIANKI ${idx + 1} / KONTRETYKIETY (SKŁAD, CLP, SPOSÓB UŻYCIA)`,
                         mimeType: asset.mimeType || 'image/jpeg',
                         base64: asset.base64
                     });

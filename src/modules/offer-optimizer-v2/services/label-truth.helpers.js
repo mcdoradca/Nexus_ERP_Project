@@ -669,24 +669,28 @@ const FRONT_LABEL_IMAGE_KEY = 'Zdjęcie frontu opakowania';
 const BACK_LABEL_IMAGE_KEYS = [
     'Zdjęcie tyłu opakowania',
     'Zdjęcie tyłu opakowania 2',
-    'Zdjęcie tyłu opakowania 3'
+    'Zdjęcie tyłu opakowania 3',
+    'Zdjęcie tyłu opakowania 4',
+    'Zdjęcie tyłu opakowania 5'
 ];
 const BACK_LABEL_LEGACY_ALIAS_KEYS = [
     '_backImageUrl',
     '_backImageUrl2',
-    '_backImageUrl3'
+    '_backImageUrl3',
+    '_backImageUrl4',
+    '_backImageUrl5'
 ];
-const INTERNAL_LABEL_IMAGE_KEY_RE = /^(?:zdjęcie\s+(?:frontu|tyłu)\s+opakowania(?:\s*[23])?|zdjecie\s+(?:frontu|tylu)\s+opakowania(?:\s*[23])?|_frontimageurl|_backimageurl[23]?|frontimageurl|backimageurl[23]?|zdjęcie\s+tyłu(?:\s*[23])?|zdjecie\s+tylu(?:\s*[23])?)$/i;
+const INTERNAL_LABEL_IMAGE_KEY_RE = /^(?:zdjęcie\s+(?:frontu|tyłu)\s+opakowania(?:\s*[2-5])?|zdjecie\s+(?:frontu|tylu)\s+opakowania(?:\s*[2-5])?|_frontimageurl|_backimageurl[2-5]?|frontimageurl|backimageurl[2-5]?|zdjęcie\s+tyłu(?:\s*[2-5])?|zdjecie\s+tylu(?:\s*[2-5])?)$/i;
 
 /**
- * Sprawdza, czy klucz cechy PIM jest wewnętrznym kluczem obrazu etykiety (front lub tył/boki 1-3).
+ * Sprawdza, czy klucz cechy PIM jest wewnętrznym kluczem obrazu etykiety (front lub pozostałe ścianki 1-5).
  */
 function isInternalLabelImageKey(key = '') {
     return INTERNAL_LABEL_IMAGE_KEY_RE.test(String(key || '').trim());
 }
 
 /**
- * Zwraca dokładnie 3 sloty zdjęć tyłu/boków opakowania w kolejności kanonicznej [Tył, Bok 1, Bok 2].
+ * Zwraca dokładnie 5 slotów pozostałych stron opakowania w kolejności kanonicznej [Tył, Bok 1, Bok 2, Góra, Dół].
  */
 function extractBackLabelSlotsFromFeatures(features = {}) {
     const feats = features && typeof features === 'object' && !Array.isArray(features) ? features : {};
@@ -701,23 +705,23 @@ function extractBackLabelSlotsFromFeatures(features = {}) {
 }
 
 /**
- * Zbiera zdeduplikowaną listę zdjęć tyłu/boków z dodatkowych URL-i oraz ze wszystkich 3 slotów etykiety w features.
+ * Zbiera zdeduplikowaną listę zdjęć pozostałych stron (Tył, Boki, Góra, Dół) z dodatkowych URL-i oraz ze wszystkich 5 slotów etykiety w features.
  */
 function collectBackLabelImagesFromFeatures(features = {}, extraUrls = [], options = {}) {
-    const maxCount = Number.isInteger(options?.maxCount) && options.maxCount > 0 ? options.maxCount : 3;
+    const maxCount = Number.isInteger(options?.maxCount) && options.maxCount > 0 ? options.maxCount : BACK_LABEL_IMAGE_KEYS.length;
     const feats = features && typeof features === 'object' && !Array.isArray(features) ? features : {};
     const extras = Array.isArray(extraUrls)
         ? extraUrls
         : (typeof extraUrls === 'string' ? [extraUrls] : []);
 
+    const slotOrdered = [];
+    for (let i = 0; i < BACK_LABEL_IMAGE_KEYS.length; i++) {
+        slotOrdered.push(feats[BACK_LABEL_IMAGE_KEYS[i]]);
+        slotOrdered.push(feats[BACK_LABEL_LEGACY_ALIAS_KEYS[i]]);
+    }
     const rawOrdered = [
         ...extras,
-        feats[BACK_LABEL_IMAGE_KEYS[0]],
-        feats[BACK_LABEL_LEGACY_ALIAS_KEYS[0]],
-        feats[BACK_LABEL_IMAGE_KEYS[1]],
-        feats[BACK_LABEL_LEGACY_ALIAS_KEYS[1]],
-        feats[BACK_LABEL_IMAGE_KEYS[2]],
-        feats[BACK_LABEL_LEGACY_ALIAS_KEYS[2]]
+        ...slotOrdered
     ];
 
     const seen = new Set();
@@ -987,12 +991,8 @@ const FRONT_PROTECTED_BACK_KEYS = new Set([
     'Liczba prań (Etykieta)',
     'pH (Etykieta)',
     'Producent',
-    'Zdjęcie tyłu opakowania',
-    'Zdjęcie tyłu opakowania 2',
-    'Zdjęcie tyłu opakowania 3',
-    '_backImageUrl',
-    '_backImageUrl2',
-    '_backImageUrl3'
+    ...BACK_LABEL_IMAGE_KEYS,
+    ...BACK_LABEL_LEGACY_ALIAS_KEYS
 ]);
 
 /**
