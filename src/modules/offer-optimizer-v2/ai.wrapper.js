@@ -592,7 +592,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
             responseText = extractGroundedTextFromResponse(response, agentId);
         }
 
-        let hasRecoveredContent = responseText && responseText.trim().length >= 10;
+        let hasRecoveredContent = Boolean(responseText && responseText.trim().length >= 10);
 
         // TARCZA DEFENSIVE AI: 1 automatyczny retry z dyrektywą parafrazowania anty-recitation
         if (isRecitation && !hasRecoveredContent) {
@@ -647,7 +647,7 @@ async function callAgentWithTelemetry({ agentId, prompt, systemInstruction = nul
 
         // Obowiązkowa telemetria (S-7)
         if (typeof aiMetricsService.logUsage === 'function') {
-            const isSuccess = !isMaxTokens && (!isRecitation || hasRecoveredContent);
+            const isSuccess = Boolean(!isMaxTokens && (!isRecitation || hasRecoveredContent));
             const errorMsg = isMaxTokens ? "MAX_TOKENS" : (isRecitation && !hasRecoveredContent ? "RECITATION" : null);
             await aiMetricsService.logUsage(agentId, activeModelUsed, usage, isSuccess, 1, errorMsg);
         }

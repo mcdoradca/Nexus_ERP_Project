@@ -736,7 +736,7 @@ ZASADY ANALIZY (DOKTRYNA ZAMKNIĘTEGO ŚWIATA – ZERO ZGADYWANIA):
    - Ustaw: "has_back_label": false
    - Ustaw: "inci": null, "raw_composition_text": null, "warnings": null, "usage_instructions": null
    - Jeśli otrzymasz kilka zdjęć różnych ścianek opakowania (np. tył, bok 1, bok 2, góra/wieczko oraz dół/spód opakowania), przeanalizuj WSZYSTKIE zdjęcia łącznie i połącz odnalezione na różnych ściankach informacje (np. skład z boku 1 lub dołu, tabelę dozowania z tyłu, ostrzeżenia CLP i dane producenta z boku 2, nadruk/instrukcję z wieczka lub kod EAN/PAO/pojemność ze spodu) w jeden spójny, pozbawiony duplikatów wynik JSON.
-   - NADRUKI NA GÓRZE (WIECZKO) I DOLE (SPÓD): Uważnie sprawdzaj zdjęcia oznaczone jako GÓRA / WIECZKO oraz DÓŁ / SPÓD — producenci często umieszczają tam kod kreskowy EAN, symbol PAO, pojemność/wagę netto, kod UFI, kraj pochodzenia, dane producenta, a nawet pełną listę INCI lub instrukcję otwierania/użycia.
+   - NADRUKI NA GÓRZE (WIECZKO) I DOLE (SPÓD) ORAZ TEKST DO GÓRY NOGAMI (180°): Uważnie sprawdzaj zdjęcia oznaczone jako GÓRA / WIECZKO oraz DÓŁ / SPÓD — producenci często umieszczają tam kod kreskowy EAN, symbol PAO, pojemność/wagę netto, kod UFI, kody recyklingu (np. PAP 21, PP 5, GL 70), numer referencyjny producenta (Ref. ...), kraj pochodzenia, dane producenta, a nawet pełną listę INCI lub instrukcję otwierania/użycia. Odczytuj również napisy obrócone o 90° lub 180° (do góry nogami)!
    - ETYKIETA CYLINDRYCZNA / ZDJĘCIE PANORAMICZNE: Jeśli w pakiecie załączono obraz oznaczony jako "ZDJĘCIE PANORAMICZNE" lub "ZBLIŻENIE PANORAMICZNE" (płaskie rozwinięcie okrągłej puszki lub butelki złożone z kilku ujęć), traktuj go jako główne, ciągłe źródło pełnych wierszy tekstu (zwłaszcza długich akapitów INGREDIENTS / Composizione chimica, AVVERTENZE / CLP, sposobu użycia i danych producenta), a oryginalne kadry wykorzystuj do weryfikacji liter na łączeniu. Odczytuj również napisy obrócone pionowo o 90° wzdłuż krawędzi etykiety (np. "Made in Italy", "TESTATO DERMATOLOGICAMENTE", kody recyklingu ALU 41 / PP 5).
 
 2. EKSTRAKCJA SKŁADU ("inci" oraz "raw_composition_text"):
@@ -816,7 +816,10 @@ ZASADY ANALIZY (DOKTRYNA ZAMKNIĘTEGO ŚWIATA – ZERO ZGADYWANIA):
    - "manufacturer_address_contact": pełny adres pocztowy, e-mail lub strona kontaktowa producenta/podmiotu odpowiedzialnego GPSR (np. "Ludovico Martelli S.p.A., Via Faentina 169/12, 50014 Fiesole (FI), Italy"); inaczej null.
    - "pao_trwalosc": wartość PAO przy ikonie otwartego słoiczka (np. "12M", "6M", "24M"); inaczej null.
    - "ufi_code": kod UFI mieszaniny niebezpiecznej jeśli nadrukowany (np. "UFI: XXXX-XXXX-XXXX-XXXX"); inaczej null.
-   - "ean_kod_kreskowy": 8-14 cyfrowy kod kreskowy EAN/GTIN jeśli czytelny na etykiecie; inaczej null.`;
+   - "ean_kod_kreskowy": 8-14 cyfrowy kod kreskowy EAN/GTIN jeśli czytelny na etykiecie (same cyfry bez spacji); inaczej null.
+   - "piramida_zapachowa": jeśli na opakowaniu widnieje piramida zapachowa / nuty głowy, serca i bazy (np. "Nuty głowy: Grejpfrut, Mandarynka; Nuty serca: Wiśnia, Konwalia, Piwonia; Nuty bazy: Ambra, Wanilia"), przetłumacz i zapisz je w całości po polsku; inaczej null.
+   - "material_opakowania_recykling": jeśli widoczne są kody materiałowe / segregacji odpadów (np. "Kartonik: PAP 21 (Papier), Korek: PP 5 (Plastik), Flakon: GL 70 (Szkło)"), wypisz je czytelnie po polsku; inaczej null.
+   - "kod_producenta_ref": numer referencyjny / kod artykułu producenta z etykiety (np. "Ref. 0019", "0030019"); inaczej null.`;
 
 const backPackInciSchema = {
     type: "object",
@@ -874,7 +877,10 @@ const backPackInciSchema = {
         numeric_ph: { type: ["string", "null"] },
         pao_trwalosc: { type: ["string", "null"] },
         ufi_code: { type: ["string", "null"] },
-        ean_kod_kreskowy: { type: ["string", "null"] }
+        ean_kod_kreskowy: { type: ["string", "null"] },
+        piramida_zapachowa: { type: ["string", "null"] },
+        material_opakowania_recykling: { type: ["string", "null"] },
+        kod_producenta_ref: { type: ["string", "null"] }
     },
     required: ["has_ingredients_label", "inci"]
 };
@@ -1034,7 +1040,10 @@ function mergeProEscalationResult(baseResult, proResult) {
         numeric_ph: pickNonEmptyScalar('numeric_ph'),
         pao_trwalosc: pickNonEmptyScalar('pao_trwalosc'),
         ufi_code: pickNonEmptyScalar('ufi_code'),
-        ean_kod_kreskowy: pickNonEmptyScalar('ean_kod_kreskowy')
+        ean_kod_kreskowy: pickNonEmptyScalar('ean_kod_kreskowy'),
+        piramida_zapachowa: pickNonEmptyScalar('piramida_zapachowa'),
+        material_opakowania_recykling: pickNonEmptyScalar('material_opakowania_recykling'),
+        kod_producenta_ref: pickNonEmptyScalar('kod_producenta_ref')
     };
 }
 
@@ -1252,10 +1261,19 @@ function buildBackPackParsedOutput(result, {
         pimFeatures['UFI (Etykieta)'] = result.ufi_code.trim().toUpperCase();
     }
     if (result.ean_kod_kreskowy && typeof result.ean_kod_kreskowy === 'string') {
-        const cleanEan = result.ean_kod_kreskowy.replace(/\s+/g, '');
+        const cleanEan = result.ean_kod_kreskowy.replace(/[^0-9]/g, '');
         if (/^\d{8,14}$/.test(cleanEan)) {
             pimFeatures['Kod EAN (Etykieta)'] = cleanEan;
         }
+    }
+    if (result.piramida_zapachowa && typeof result.piramida_zapachowa === 'string' && result.piramida_zapachowa.trim().length >= 3) {
+        pimFeatures['Nuty zapachowe (Etykieta)'] = sanitizeVisionFrontText(result.piramida_zapachowa.trim());
+    }
+    if (result.material_opakowania_recykling && typeof result.material_opakowania_recykling === 'string' && result.material_opakowania_recykling.trim().length >= 2) {
+        pimFeatures['Materiał opakowania (Etykieta)'] = result.material_opakowania_recykling.trim();
+    }
+    if (result.kod_producenta_ref && typeof result.kod_producenta_ref === 'string' && result.kod_producenta_ref.trim().length >= 2) {
+        pimFeatures['Kod producenta (Etykieta)'] = result.kod_producenta_ref.trim();
     }
 
     const finalLegibility = String(result.dosage_table_legibility || '').toUpperCase().trim() || null;
@@ -1315,6 +1333,446 @@ function buildBackPackParsedOutput(result, {
         pimFeatures,
         ocrDiagnostics
     };
+}
+
+const backPackAntiRecitationSchema = {
+    type: "object",
+    properties: {
+        has_ingredients_label: { type: "boolean" },
+        has_back_label: { type: "boolean" },
+        ingredients_sorted_az: {
+            type: "array",
+            items: { type: "string" }
+        },
+        clp_pictograms: {
+            type: "array",
+            items: { type: "string" }
+        },
+        signal_word_pl: { type: ["string", "null"] },
+        hazards_pl: {
+            type: "array",
+            items: { type: "string" }
+        },
+        precautions_pl: {
+            type: "array",
+            items: { type: "string" }
+        },
+        usage_steps_pl: {
+            type: "array",
+            items: { type: "string" }
+        },
+        cap_capacity_ml: { type: ["string", "null"] },
+        cap_capacity_legible: { type: ["boolean", "null"] },
+        dosage_table_legibility: { type: ["string", "null"] },
+        oficjalna_nazwa_kontretykieta: { type: ["string", "null"] },
+        marka_kontretykieta: { type: ["string", "null"] },
+        linia_produktowa_kontretykieta: { type: ["string", "null"] },
+        wariant_kontretykieta: { type: ["string", "null"] },
+        pojemnosc_waga: { type: ["string", "null"] },
+        waga_netto: { type: ["string", "null"] },
+        wydajnosc_liczba_uzyc: { type: ["string", "null"] },
+        wielkosc_format: { type: ["string", "null"] },
+        dozownik: { type: ["string", "null"] },
+        bez_splukiwania: { type: ["boolean", "null"] },
+        twardosc_wlosia: { type: ["string", "null"] },
+        zapach_kontretykieta: { type: ["string", "null"] },
+        postac_kontretykieta: { type: ["string", "null"] },
+        target_surfaces: { type: ["string", "null"] },
+        typ_skory_wlosow: { type: ["string", "null"] },
+        dzialanie_wlasciwosci: { type: "array", items: { type: "string" } },
+        kluczowe_skladniki: { type: "array", items: { type: "string" } },
+        deklaracje_free_from: { type: "array", items: { type: "string" } },
+        certifications_and_claims: { type: ["string", "null"] },
+        manufacturer_name: { type: ["string", "null"] },
+        manufacturer_address_contact: { type: ["string", "null"] },
+        country_of_origin: { type: ["string", "null"] },
+        packaging_type: { type: ["string", "null"] },
+        pieces_count: { type: ["string", "null"] },
+        numeric_ph: { type: ["string", "null"] },
+        pao_trwalosc: { type: ["string", "null"] },
+        ufi_code: { type: ["string", "null"] },
+        ean_kod_kreskowy: { type: ["string", "null"] },
+        piramida_zapachowa: { type: ["string", "null"] },
+        material_opakowania_recykling: { type: ["string", "null"] },
+        kod_producenta_ref: { type: ["string", "null"] }
+    },
+    required: ["has_ingredients_label", "ingredients_sorted_az", "clp_pictograms"]
+};
+
+function convertRecoveryResultToBackPackShape(rec) {
+    if (!rec || typeof rec !== 'object') return null;
+    const ingList = Array.isArray(rec.ingredients_sorted_az)
+        ? rec.ingredients_sorted_az.map(s => String(s || '').trim()).filter(Boolean)
+        : [];
+    const inciStr = ingList.length > 0 ? ingList.join(', ') : null;
+
+    const warnLines = [];
+    const seenWarn = new Set();
+    const pushWarn = (txt) => {
+        const s = String(txt || '').trim();
+        if (!s) return;
+        const norm = s.toLowerCase();
+        if (seenWarn.has(norm)) return;
+        seenWarn.add(norm);
+        warnLines.push(s);
+    };
+    if (rec.signal_word_pl && String(rec.signal_word_pl).trim()) {
+        pushWarn(`Hasło ostrzegawcze – ${String(rec.signal_word_pl).trim().toUpperCase()}.`);
+    }
+    if (Array.isArray(rec.hazards_pl)) {
+        for (const h of rec.hazards_pl) pushWarn(h);
+    }
+    if (Array.isArray(rec.precautions_pl)) {
+        for (const p of rec.precautions_pl) pushWarn(p);
+    }
+
+    const usageList = Array.isArray(rec.usage_steps_pl)
+        ? rec.usage_steps_pl.map(s => String(s || '').trim()).filter(Boolean)
+        : [];
+
+    return {
+        has_ingredients_label: Boolean(rec.has_ingredients_label || inciStr),
+        has_back_label: Boolean(rec.has_back_label || inciStr || warnLines.length > 0 || usageList.length > 0),
+        inci: inciStr,
+        raw_composition_text: null,
+        warnings: warnLines.length > 0 ? warnLines.join('\n') : null,
+        clp_pictograms: Array.isArray(rec.clp_pictograms) ? rec.clp_pictograms : [],
+        usage_instructions: usageList.length > 0 ? usageList.join(' ') : null,
+        cap_capacity_ml: rec.cap_capacity_ml || null,
+        cap_capacity_legible: rec.cap_capacity_legible ?? null,
+        dosage_table_legibility: rec.dosage_table_legibility || 'NOT_PRESENT',
+        unreadable_fields: [],
+        oficjalna_nazwa_kontretykieta: rec.oficjalna_nazwa_kontretykieta || null,
+        marka_kontretykieta: rec.marka_kontretykieta || null,
+        linia_produktowa_kontretykieta: rec.linia_produktowa_kontretykieta || null,
+        wariant_kontretykieta: rec.wariant_kontretykieta || null,
+        pojemnosc_waga: rec.pojemnosc_waga || null,
+        waga_netto: rec.waga_netto || null,
+        wydajnosc_liczba_uzyc: rec.wydajnosc_liczba_uzyc || null,
+        wielkosc_format: rec.wielkosc_format || null,
+        dozownik: rec.dozownik || null,
+        bez_splukiwania: rec.bez_splukiwania ?? null,
+        twardosc_wlosia: rec.twardosc_wlosia || null,
+        zapach_kontretykieta: rec.zapach_kontretykieta || null,
+        postac_kontretykieta: rec.postac_kontretykieta || null,
+        target_surfaces: rec.target_surfaces || null,
+        typ_skory_wlosow: rec.typ_skory_wlosow || null,
+        dzialanie_wlasciwosci: Array.isArray(rec.dzialanie_wlasciwosci) ? rec.dzialanie_wlasciwosci : [],
+        kluczowe_skladniki: Array.isArray(rec.kluczowe_skladniki) ? rec.kluczowe_skladniki : [],
+        deklaracje_free_from: Array.isArray(rec.deklaracje_free_from) ? rec.deklaracje_free_from : [],
+        certifications_and_claims: rec.certifications_and_claims || null,
+        manufacturer_name: rec.manufacturer_name || null,
+        manufacturer_address_contact: rec.manufacturer_address_contact || null,
+        country_of_origin: rec.country_of_origin || null,
+        packaging_type: rec.packaging_type || null,
+        pieces_count: rec.pieces_count || null,
+        numeric_ph: rec.numeric_ph || null,
+        pao_trwalosc: rec.pao_trwalosc || null,
+        ufi_code: rec.ufi_code || null,
+        ean_kod_kreskowy: rec.ean_kod_kreskowy || null,
+        piramida_zapachowa: rec.piramida_zapachowa || null,
+        material_opakowania_recykling: rec.material_opakowania_recykling || null,
+        kod_producenta_ref: rec.kod_producenta_ref || null
+    };
+}
+
+async function extractBackPackStructuredRecovery({ images = null, image = null, ean = null, sideContextLabel = 'etykieta', frontContextNote = '', onLog = () => {} } = {}) {
+    onLog(`[VISION BACK-PACK OCR RECOVERY] Wykryto filtr RECITATION (${sideContextLabel}) — uruchamiam ustrukturyzowany odzysk danych A–Z i streszczenie CLP po polsku...`);
+    const recoveryPrompt = `Przeanalizuj załączone zdjęcie (${sideContextLabel}, EAN: ${ean || 'N/A'}) i wyodrębnij wszystkie czytelne fakty techniczne produktu do ustrukturyzowanego JSON.
+KRYTYCZNA ZASADA ANTY-RECITATION (BEZ KOPIOWANIA AKAPITÓW 1:1):
+1. "ingredients_sorted_az": wypisz KAŻDĄ nazwę substancji chemicznej / alergenu / składnika INCI z etykiety w oficjalnej nomenklaturze angielskiej jako osobny element tablicy, OBOWIĄZKOWO posortowany alfabetycznie A–Z (nigdy w oryginalnej kolejności zdania!). Jeśli skład jest procentowy (np. WE 648/2004), zapisz przedział + nazwę angielską w tablicy.
+2. "clp_pictograms": kody piktogramów widoczne na etykiecie (np. ["GHS07"]).
+3. "signal_word_pl": polskie hasło ostrzegawcze ("UWAGA" lub "NIEBEZPIECZEŃSTWO"), jeśli widoczne.
+4. "hazards_pl" i "precautions_pl": przełóż zagrożenia i środki ostrożności z etykiety własnymi zwięzłymi zdaniami po polsku w tablicy punktów (nie cytuj długich zdań 1:1).
+5. "usage_steps_pl": zwięzłe kroki instrukcji użycia po polsku (czytaj również napisy obrócone o 90° lub 180° do góry nogami).
+6. Uzupełnij wszystkie widoczne pola opakowania: pojemność, wagę, markę, linię, wariant, zapach, piramidę zapachową ("piramida_zapachowa"), materiały i kody recyklingu ("material_opakowania_recykling"), kod referencyjny producenta ("kod_producenta_ref"), kod EAN, PAO, UFI, producenta i jego adres kontaktowy, kraj produkcji.${frontContextNote}`;
+
+    const recRes = await aiWrapper.callAgentWithTelemetry({
+        agentId: '0',
+        prompt: recoveryPrompt,
+        schema: backPackAntiRecitationSchema,
+        ...(Array.isArray(images) && images.length > 0 ? { images } : { image }),
+        onLog
+    });
+
+    return {
+        convertedResult: convertRecoveryResultToBackPackShape(recRes?.result),
+        usage: recRes?.usage || null
+    };
+}
+
+function mergeDistinctBlocks(blocks = [], separator = '\n') {
+    const out = [];
+    const seenNorm = [];
+    for (const raw of blocks) {
+        if (!raw || typeof raw !== 'string') continue;
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const norm = trimmed.toLowerCase().replace(/\s+/g, ' ');
+        if (seenNorm.some(prev => prev === norm || prev.includes(norm))) {
+            continue;
+        }
+        seenNorm.push(norm);
+        out.push(trimmed);
+    }
+    return out.join(separator);
+}
+
+function mergeMultiSideParsedResults(sideEntries = []) {
+    const validEntries = (Array.isArray(sideEntries) ? sideEntries : []).filter(e => e && e.parsed);
+    const mergedFeatures = {};
+    const inciCandidates = [];
+    const warningBlocks = [];
+    const usageBlocks = [];
+    const pictogramsSet = new Set();
+    const escalationSet = new Set();
+    const unreadableSet = new Set();
+    let anyEscalated = false;
+    let totalUsage = { promptTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 0, totalTokenCount: 0 };
+    let primaryModelUsed = 'gemini-3.8-flash';
+    let anyLowRes = false;
+    const multiCommaKeys = new Set([
+        'Przeznaczenie (Etykieta)',
+        'Wskazania / Działanie (Etykieta)',
+        'Kluczowe składniki (Etykieta)',
+        'Deklaracje Free-From (Etykieta)',
+        'Wyróżniki / Certyfikaty (Etykieta)',
+        'Materiał opakowania (Etykieta)'
+    ]);
+
+    for (const entry of validEntries) {
+        const p = entry.parsed;
+        if (entry.usage) totalUsage = sumTokenUsage(totalUsage, entry.usage);
+        if (p.ocrDiagnostics?.modelUsed) primaryModelUsed = p.ocrDiagnostics.modelUsed;
+        if (p.ocrDiagnostics?.escalatedToPro) anyEscalated = true;
+        if (p.ocrDiagnostics?.isLowResolution) anyLowRes = true;
+        for (const r of (p.ocrDiagnostics?.escalationReasons || [])) escalationSet.add(r);
+        for (const u of (p.ocrDiagnostics?.unreadableFields || [])) unreadableSet.add(u);
+
+        if (p.validInci) inciCandidates.push(p.validInci);
+        if (p.validWarnings) warningBlocks.push(p.validWarnings);
+        if (p.validUsage) usageBlocks.push(p.validUsage);
+        for (const pic of (p.validPictograms || [])) pictogramsSet.add(pic);
+
+        for (const [fk, fv] of Object.entries(p.pimFeatures || {})) {
+            if (fv === undefined || fv === null || String(fv).trim() === '') continue;
+            const valStr = String(fv).trim();
+            if (!mergedFeatures[fk]) {
+                mergedFeatures[fk] = valStr;
+                continue;
+            }
+            if (multiCommaKeys.has(fk)) {
+                const existingTokens = mergedFeatures[fk].split(/[,;]/).map(s => s.trim()).filter(Boolean);
+                const seenTokens = new Set(existingTokens.map(s => s.toLowerCase()));
+                for (const tok of valStr.split(/[,;]/).map(s => s.trim()).filter(Boolean)) {
+                    if (!seenTokens.has(tok.toLowerCase())) {
+                        seenTokens.add(tok.toLowerCase());
+                        existingTokens.push(tok);
+                    }
+                }
+                mergedFeatures[fk] = existingTokens.join(', ');
+            } else if (mergedFeatures[fk].length <= 3 && valStr.length > mergedFeatures[fk].length) {
+                mergedFeatures[fk] = valStr;
+            }
+        }
+    }
+
+    let mergedInci = null;
+    if (inciCandidates.length > 0) {
+        const sortedInci = [...inciCandidates].sort((a, b) => b.length - a.length);
+        mergedInci = sortedInci[0];
+        mergedFeatures['Skład/INCI'] = mergedInci;
+    }
+
+    const mergedWarnings = mergeDistinctBlocks(warningBlocks, '\n') || null;
+    if (mergedWarnings) {
+        mergedFeatures['Ostrzeżenia'] = mergedWarnings;
+        mergedFeatures['Ostrzeżenia (Etykieta)'] = mergedWarnings;
+    }
+
+    const mergedUsage = mergeDistinctBlocks(usageBlocks, '\n\n') || null;
+    if (mergedUsage) {
+        mergedFeatures['Sposób użycia'] = mergedUsage;
+        mergedFeatures['Sposób użycia (Etykieta)'] = mergedUsage;
+    }
+
+    const mergedPictograms = Array.from(pictogramsSet);
+    if (mergedPictograms.length > 0) {
+        mergedFeatures['Piktogramy CLP (Etykieta)'] = mergedPictograms.join(', ');
+    }
+
+    const firstQualityWarning = validEntries
+        .map(e => e.parsed?.ocrDiagnostics?.ocrQualityWarning)
+        .find(Boolean) || null;
+
+    return {
+        validInci: mergedInci,
+        validWarnings: mergedWarnings,
+        validUsage: mergedUsage,
+        validPictograms: mergedPictograms,
+        pimFeatures: mergedFeatures,
+        usage: totalUsage,
+        ocrDiagnostics: {
+            modelUsed: primaryModelUsed,
+            escalatedToPro: anyEscalated,
+            escalationReasons: Array.from(escalationSet),
+            dosageTableLegibility: null,
+            capCapacityLegible: null,
+            unreadableFields: Array.from(unreadableSet),
+            sourceWidth: validEntries[0]?.parsed?.ocrDiagnostics?.sourceWidth ?? null,
+            sourceHeight: validEntries[0]?.parsed?.ocrDiagnostics?.sourceHeight ?? null,
+            isLowResolution: anyLowRes,
+            imagesAnalyzedCount: validEntries.length,
+            perSideFallbackUsed: true,
+            ocrQualityWarning: firstQualityWarning
+        }
+    };
+}
+
+async function scanSingleSideWithRecovery({
+    bufferRes,
+    url,
+    label = '',
+    sideTitle = 'TYŁ / DODATKOWA ŚCIANKA',
+    ean = null,
+    frontContextNote = '',
+    isSoftenerFromFront = false,
+    frontCapVal = '',
+    frontYieldVal = '',
+    options = {},
+    onLog = () => {}
+} = {}) {
+    const runSingleBufferPass = async (imgBuffer, mimeType, passSuffix = '') => {
+        const prepared = await prepareBackLabelImageSet(imgBuffer, mimeType);
+        const promptLabelNote = passSuffix ? ` (${sideTitle} — ${passSuffix})` : ` (${sideTitle})`;
+        const backPromptText = `Przeanalizuj załączone zdjęcie${promptLabelNote} opakowania produktu (EAN: ${ean || 'N/A'}) zgodnie z instrukcjami systemowymi.${frontContextNote}`;
+        const callPayload = {
+            agentId: '0',
+            systemInstruction: BACK_PACK_INCI_PROMPT,
+            prompt: backPromptText,
+            schema: backPackInciSchema,
+            onLog
+        };
+        if (prepared.dosageZoomCrop) {
+            callPayload.images = [prepared.fullImage, prepared.dosageZoomCrop];
+        } else {
+            callPayload.image = { mimeType, base64: imgBuffer.toString('base64') };
+        }
+
+        let result = null;
+        let usage = null;
+        let modelUsed = 'gemini-3.8-flash';
+        let escalatedToPro = false;
+        let usedStructuredRecovery = false;
+
+        try {
+            const callRes = await aiWrapper.callAgentWithTelemetry(callPayload);
+            result = callRes?.result || null;
+            usage = callRes?.usage || null;
+        } catch (aiErr) {
+            if (/RECITATION/i.test(String(aiErr?.message || ''))) {
+                const rec = await extractBackPackStructuredRecovery({
+                    images: callPayload.images || null,
+                    image: callPayload.image || null,
+                    ean,
+                    sideContextLabel: `${sideTitle}${passSuffix ? ` ${passSuffix}` : ''}`,
+                    frontContextNote,
+                    onLog
+                });
+                result = rec.convertedResult;
+                usage = sumTokenUsage(usage, rec.usage);
+                usedStructuredRecovery = true;
+            } else {
+                throw aiErr;
+            }
+        }
+
+        const escalationReasons = (!usedStructuredRecovery && result)
+            ? evaluateBackPackEscalationReasons(result, {
+                frontCapVal,
+                frontYieldVal,
+                isLowResolution: prepared.isLowResolution,
+                width: prepared.width,
+                height: prepared.height,
+                productName: options?.productName || ''
+            })
+            : [];
+
+        if (result && escalationReasons.length > 0 && options.disableProEscalation !== true) {
+            onLog(`[VISION BACK-PACK OCR] Wykryto niejednoznaczny odczyt lub niską czytelność${label} (${escalationReasons.join('; ')}). Auto-eskalacja na gemini-3.1-pro-preview...`);
+            try {
+                const proImages = [prepared.fullImage, prepared.mainLabelCrop, prepared.dosageZoomCrop].filter(Boolean);
+                const proPayload = {
+                    agentId: '0_pro',
+                    systemInstruction: BACK_PACK_INCI_PROMPT,
+                    prompt: buildProEscalationPrompt(backPromptText, escalationReasons, false),
+                    schema: backPackInciSchema,
+                    onLog
+                };
+                if (proImages.length > 1) proPayload.images = proImages;
+                else proPayload.image = { mimeType: prepared.fullImage.mimeType, base64: prepared.fullImage.base64 };
+
+                const proRes = await aiWrapper.callAgentWithTelemetry(proPayload);
+                if (proRes?.result) {
+                    result = mergeProEscalationResult(result, proRes.result);
+                    escalatedToPro = true;
+                    modelUsed = 'gemini-3.1-pro-preview';
+                    usage = sumTokenUsage(usage, proRes.usage);
+                }
+            } catch (proErr) {
+                onLog(`[VISION BACK-PACK OCR OSTRZEŻENIE] Auto-eskalacja na model Pro nie powiodła się (${proErr.message}). Używam odczytu modelu podstawowego.`);
+            }
+        }
+
+        if (!result) {
+            return { parsed: null, result: null, usage, prepared, hasAnyData: false };
+        }
+
+        const parsed = buildBackPackParsedOutput(result, {
+            prepared: {
+                width: prepared.width,
+                height: prepared.height,
+                isLowResolution: prepared.isLowResolution,
+                imagesAnalyzedCount: 1
+            },
+            label: `${label}${passSuffix ? ` ${passSuffix}` : ''}`,
+            isSoftenerFromFront,
+            frontCapVal,
+            frontYieldVal,
+            modelUsed,
+            escalatedToPro,
+            escalationReasons,
+            onLog
+        });
+        const hasAnyData = Boolean(
+            parsed.validInci ||
+            parsed.validWarnings ||
+            parsed.validUsage ||
+            parsed.validPictograms.length > 0 ||
+            parsed.ocrDiagnostics.ocrQualityWarning ||
+            Object.keys(parsed.pimFeatures).length > 0
+        );
+        return { parsed, result, usage, prepared, hasAnyData };
+    };
+
+    let passRes = await runSingleBufferPass(bufferRes.buffer, bufferRes.mimeType, '');
+    if (!passRes.hasAnyData && passRes.prepared.width >= 200 && passRes.prepared.height >= 200 && options?.disableRotationRetry !== true) {
+        try {
+            onLog(`[VISION BACK-PACK OCR ROTATION] Ścianka${label} (${sideTitle}) zwróciła pusty odczyt — ponawiam automatycznie po obrocie o 180° (do góry nogami)...`);
+            const rotatedBuf = await sharp(bufferRes.buffer).rotate(180).jpeg({ quality: 92 }).toBuffer();
+            const rotPass = await runSingleBufferPass(rotatedBuf, 'image/jpeg', 'obrót 180°');
+            rotPass.usage = sumTokenUsage(passRes.usage, rotPass.usage);
+            if (rotPass.hasAnyData) {
+                passRes = rotPass;
+            } else {
+                passRes.usage = rotPass.usage;
+            }
+        } catch (rotErr) {
+            onLog(`[VISION BACK-PACK OCR ROTATION OSTRZEŻENIE] Nie udało się obrócić zdjęcia${label}: ${rotErr.message}`);
+        }
+    }
+
+    return passRes;
 }
 
 /**
@@ -1400,6 +1858,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
         }
 
         if (fetchedSides.length > 1) {
+            let sideResolutions = [];
             try {
                 onLog(`[VISION BACK-PACK OCR] Analiza holistyczna Flash HIGH dla ${fetchedSides.length} ścianek opakowania (Tył, Boki, Góra, Dół)...`);
                 const preparedSides = [];
@@ -1435,7 +1894,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                     ? validDims.reduce((minP, cur) => ((cur.width * cur.height) < (minP.width * minP.height) ? cur : minP), validDims[0])
                     : null;
                 const anyLowResolution = preparedSides.some(p => p.isLowResolution);
-                const sideResolutions = preparedSides.map(p => ({ width: p.width, height: p.height }));
+                sideResolutions = preparedSides.map(p => ({ width: p.width, height: p.height }));
 
                 let stitchRes = null;
                 let cylindricalStitchDiag = null;
@@ -1460,9 +1919,12 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                     cylindricalStitchDiag = null;
                 }
 
+                const effectiveCrops = fetchedSides.length >= 4
+                    ? dosageCrops.filter((_, idx) => (preparedSides[idx]?.width || 0) > 700 || (preparedSides[idx]?.height || 0) > 700)
+                    : dosageCrops;
                 const flashImages = stitchRes?.stitched
                     ? capMultimodalImagePayload([stitchRes.panoramaImage, stitchRes.panoramaLowerZoom, ...fullImages], [])
-                    : capMultimodalImagePayload(fullImages, dosageCrops);
+                    : capMultimodalImagePayload(fullImages, effectiveCrops);
                 const cylinderPromptNote = stitchRes?.stitched
                     ? `\nUWAGA GEOMETRIA CYLINDRYCZNA: Pierwsze 2 obrazy to rozwinięta płaska panorama oraz powiększona strefa dolna złożone z ${stitchRes.imagesStitched} obróconych ujęć puszki/butelki (kolejność [${stitchRes.order.join('->')}]), a kolejne to oryginalne kadry do weryfikacji.`
                     : '';
@@ -1555,27 +2017,127 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                         Object.keys(parsed.pimFeatures).length > 0
                     );
                     if (hasAnyData) {
-                        onLog(`[VISION BACK-PACK OCR SUKCES] (${modelUsed}) Odczytano łącznie ${fetchedSides.length} ścianki opakowania (Skład/INCI: ${parsed.validInci ? 'TAK' : 'NIE'}, Ostrzeżenia: ${parsed.validWarnings ? 'TAK' : 'NIE'}, Sposób użycia: ${parsed.validUsage ? 'TAK' : 'NIE'}, CLP: ${parsed.validPictograms.join(',') || 'brak'}, Czytelność tabeli: ${parsed.ocrDiagnostics.dosageTableLegibility || 'N/A'}).`);
+                        let finalMerged = parsed;
+                        let finalUsage = usage;
+                        let finalRaw = result.raw_composition_text || null;
+
+                        // Jeśli skanujemy karton 4-5 ściankowy (z Górą/Dołem), a skan holistyczny nie odczytał instrukcji (np. wieczko do góry nogami),
+                        // doskanuj brakującą Górę z automatycznym obrotem 180° i scal wynik bez utraty danych.
+                        if (!parsed.validUsage && fetchedSides.length >= 4 && !stitchRes?.stitched && options?.disableRotationRetry !== true) {
+                            const topSide = fetchedSides[3];
+                            if (topSide) {
+                                try {
+                                    const topRes = await scanSingleSideWithRecovery({
+                                        bufferRes: { buffer: topSide.buffer, mimeType: topSide.mimeType },
+                                        url: topSide.url,
+                                        label: ` (${BACK_SIDE_SHORT_LABELS[3] || 'Góra'} 4/${fetchedSides.length})`,
+                                        sideTitle: BACK_SIDE_FULL_TITLES[3] || 'GÓRA / WIECZKO OPAKOWANIA',
+                                        ean,
+                                        frontContextNote,
+                                        isSoftenerFromFront,
+                                        frontCapVal,
+                                        frontYieldVal,
+                                        options,
+                                        onLog
+                                    });
+                                    if (topRes?.hasAnyData && topRes.parsed) {
+                                        finalMerged = mergeMultiSideParsedResults([
+                                            { parsed, usage },
+                                            { parsed: topRes.parsed, usage: topRes.usage }
+                                        ]);
+                                        finalUsage = finalMerged.usage;
+                                    }
+                                } catch (topErr) {
+                                    onLog(`[VISION BACK-PACK OCR OSTRZEŻENIE] Doskanowanie Góry nie powiodło się: ${topErr.message}`);
+                                }
+                            }
+                        }
+
+                        onLog(`[VISION BACK-PACK OCR SUKCES] (${finalMerged.ocrDiagnostics?.modelUsed || modelUsed}) Odczytano łącznie ${fetchedSides.length} ścianki opakowania (Skład/INCI: ${finalMerged.validInci ? 'TAK' : 'NIE'}, Ostrzeżenia: ${finalMerged.validWarnings ? 'TAK' : 'NIE'}, Sposób użycia: ${finalMerged.validUsage ? 'TAK' : 'NIE'}, CLP: ${finalMerged.validPictograms.join(',') || 'brak'}, Czytelność tabeli: ${finalMerged.ocrDiagnostics.dosageTableLegibility || 'N/A'}).`);
                         return {
                             found: true,
-                            inci: parsed.validInci,
-                            warnings: parsed.validWarnings,
-                            usageInstructions: parsed.validUsage,
-                            clpPictograms: parsed.validPictograms,
-                            pimFeatures: parsed.pimFeatures,
-                            ocrDiagnostics: parsed.ocrDiagnostics,
-                            raw: result.raw_composition_text || null,
+                            inci: finalMerged.validInci,
+                            warnings: finalMerged.validWarnings,
+                            usageInstructions: finalMerged.validUsage,
+                            clpPictograms: finalMerged.validPictograms,
+                            pimFeatures: finalMerged.pimFeatures,
+                            ocrDiagnostics: { ...finalMerged.ocrDiagnostics, perSideFallbackUsed: finalMerged !== parsed },
+                            raw: finalRaw,
                             imageUrl: fetchedSides[0].url,
                             imageUrls: fetchedSides.map(s => s.url),
                             capturedImage: capturedImages[0],
                             capturedImages,
                             stitchedPanorama: stitchRes?.stitched ? stitchRes.panoramaImage : null,
-                            usage
+                            usage: finalUsage
                         };
                     }
                 }
             } catch (multiErr) {
-                onLog(`[VISION BACK-PACK OCR OSTRZEŻENIE] Błąd Vision AI dla zestawu ${fetchedSides.length} ścianek: ${multiErr.message}`);
+                onLog(`[VISION BACK-PACK OCR OSTRZEŻENIE] Błąd Vision AI dla zestawu ${fetchedSides.length} ścianek (${multiErr.message}). Uruchamiam odporny odczyt per-ścianka (anty-RECITATION + obrót 180°)...`);
+            }
+
+            // Odporny fallback per-ścianka: każda z 2–5 ścianek czytana niezależnie z obsługą RECITATION i auto-obrotu 180°
+            const perSideSuccesses = [];
+            for (let si = 0; si < fetchedSides.length; si++) {
+                const sideObj = fetchedSides[si];
+                const sShort = BACK_SIDE_SHORT_LABELS[si] || `Ścianka ${si + 1}`;
+                const sFull = BACK_SIDE_FULL_TITLES[si] || `ŚCIANKA ${si + 1} / DODATKOWA`;
+                try {
+                    const sideOut = await scanSingleSideWithRecovery({
+                        bufferRes: { buffer: sideObj.buffer, mimeType: sideObj.mimeType },
+                        url: sideObj.url,
+                        label: ` (${sShort} ${si + 1}/${fetchedSides.length})`,
+                        sideTitle: sFull,
+                        ean,
+                        frontContextNote,
+                        isSoftenerFromFront,
+                        frontCapVal,
+                        frontYieldVal,
+                        options,
+                        onLog
+                    });
+                    if (sideOut?.hasAnyData && sideOut.parsed) {
+                        perSideSuccesses.push({
+                            parsed: sideOut.parsed,
+                            usage: sideOut.usage,
+                            rawText: sideOut.result?.raw_composition_text || null
+                        });
+                    }
+                } catch (sideErr) {
+                    onLog(`[VISION BACK-PACK OCR OSTRZEŻENIE] Błąd ścianki ${sShort} (${si + 1}/${fetchedSides.length}): ${sideErr.message}`);
+                }
+            }
+
+            if (perSideSuccesses.length > 0) {
+                const merged = mergeMultiSideParsedResults(perSideSuccesses);
+                const capturedImages = fetchedSides.map((s, i) => ({
+                    mimeType: s.mimeType,
+                    base64: s.base64,
+                    url: s.url,
+                    label: BACK_SIDE_SHORT_LABELS[i] || `Ścianka ${i + 1}`
+                }));
+                onLog(`[VISION BACK-PACK OCR SUKCES] Scalono odczyty z ${perSideSuccesses.length}/${fetchedSides.length} ścianek (Skład/INCI: ${merged.validInci ? 'TAK' : 'NIE'}, Ostrzeżenia: ${merged.validWarnings ? 'TAK' : 'NIE'}, Sposób użycia: ${merged.validUsage ? 'TAK' : 'NIE'}, CLP: ${merged.validPictograms.join(',') || 'brak'}, Pola SSOT: ${Object.keys(merged.pimFeatures).length}).`);
+                return {
+                    found: true,
+                    inci: merged.validInci,
+                    warnings: merged.validWarnings,
+                    usageInstructions: merged.validUsage,
+                    clpPictograms: merged.validPictograms,
+                    pimFeatures: merged.pimFeatures,
+                    ocrDiagnostics: {
+                        ...merged.ocrDiagnostics,
+                        imagesAnalyzedCount: fetchedSides.length,
+                        sideResolutions,
+                        cylindricalStitch: null
+                    },
+                    raw: perSideSuccesses.map(x => x.rawText).filter(Boolean).join('\n') || null,
+                    imageUrl: fetchedSides[0].url,
+                    imageUrls: fetchedSides.map(s => s.url),
+                    capturedImage: capturedImages[0],
+                    capturedImages,
+                    stitchedPanorama: null,
+                    usage: merged.usage
+                };
             }
             return { found: false, inci: null, warnings: null, usageInstructions: null, clpPictograms: [], pimFeatures: {}, ocrDiagnostics: null, raw: null, imageUrl: null };
         }
@@ -1604,86 +2166,22 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
         try {
             onLog(`[VISION BACK-PACK OCR] Analiza multimodalna Flash HIGH (Skład / Ostrzeżenia / Sposób użycia) dla zdjęcia${label}...`);
             const base64Data = bufferRes.buffer.toString('base64');
-            const prepared = await prepareBackLabelImageSet(bufferRes.buffer, bufferRes.mimeType);
-            const backPromptText = `Przeanalizuj tylną etykietę produktu (EAN: ${ean || 'N/A'}) zgodnie z instrukcjami systemowymi.${frontContextNote}`;
-            const callPayload = {
-                agentId: "0",
-                systemInstruction: BACK_PACK_INCI_PROMPT,
-                prompt: backPromptText,
-                schema: backPackInciSchema,
-                onLog
-            };
-            if (prepared.dosageZoomCrop) {
-                callPayload.images = [
-                    prepared.fullImage,
-                    prepared.dosageZoomCrop
-                ];
-            } else {
-                callPayload.image = {
-                    mimeType: bufferRes.mimeType,
-                    base64: base64Data
-                };
-            }
-            let { result, usage } = await aiWrapper.callAgentWithTelemetry(callPayload);
-            let modelUsed = 'gemini-3.8-flash';
-            let escalatedToPro = false;
-            const escalationReasons = evaluateBackPackEscalationReasons(result, {
+            const singleOut = await scanSingleSideWithRecovery({
+                bufferRes,
+                url: currentUrl,
+                label,
+                sideTitle: BACK_SIDE_FULL_TITLES[idx] || 'TYŁ / DODATKOWA ŚCIANKA',
+                ean,
+                frontContextNote,
+                isSoftenerFromFront,
                 frontCapVal,
                 frontYieldVal,
-                isLowResolution: prepared.isLowResolution,
-                width: prepared.width,
-                height: prepared.height,
-                productName: options?.productName || frontCtx?.['Nazwa produktu (Etykieta Front)'] || ''
+                options,
+                onLog
             });
+            const { parsed, result, usage } = singleOut;
 
-            if (result && escalationReasons.length > 0 && options.disableProEscalation !== true) {
-                onLog(`[VISION BACK-PACK OCR] Wykryto niejednoznaczny odczyt lub niską czytelność (${escalationReasons.join('; ')}). Auto-eskalacja na gemini-3.1-pro-preview (MEDIA_RESOLUTION_HIGH)...`);
-                try {
-                    const proImages = [prepared.fullImage, prepared.mainLabelCrop, prepared.dosageZoomCrop].filter(Boolean);
-                    const proPayload = {
-                        agentId: '0_pro',
-                        systemInstruction: BACK_PACK_INCI_PROMPT,
-                        prompt: buildProEscalationPrompt(backPromptText, escalationReasons, false),
-                        schema: backPackInciSchema,
-                        onLog
-                    };
-                    if (proImages.length > 1) {
-                        proPayload.images = proImages;
-                    } else {
-                        proPayload.image = {
-                            mimeType: prepared.fullImage.mimeType,
-                            base64: prepared.fullImage.base64
-                        };
-                    }
-                    const proRes = await aiWrapper.callAgentWithTelemetry(proPayload);
-                    if (proRes?.result) {
-                        result = mergeProEscalationResult(result, proRes.result);
-                        escalatedToPro = true;
-                        modelUsed = 'gemini-3.1-pro-preview';
-                        usage = sumTokenUsage(usage, proRes.usage);
-                    }
-                } catch (proErr) {
-                    onLog(`[VISION BACK-PACK OCR OSTRZEŻENIE] Auto-eskalacja na model Pro nie powiodła się (${proErr.message}). Używam odczytu modelu podstawowego.`);
-                }
-            }
-
-            if (result) {
-                const parsed = buildBackPackParsedOutput(result, {
-                    prepared: {
-                        width: prepared.width,
-                        height: prepared.height,
-                        isLowResolution: prepared.isLowResolution,
-                        imagesAnalyzedCount: 1
-                    },
-                    label,
-                    isSoftenerFromFront,
-                    frontCapVal,
-                    frontYieldVal,
-                    modelUsed,
-                    escalatedToPro,
-                    escalationReasons,
-                    onLog
-                });
+            if (result && parsed) {
                 const singleCaptured = {
                     mimeType: bufferRes.mimeType,
                     base64: base64Data,
@@ -1691,7 +2189,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                 };
 
                 if (parsed.validInci) {
-                    onLog(`[VISION BACK-PACK OCR SUKCES] (${modelUsed}) Odczytano dane z tylnej etykiety${label} (Skład/INCI: TAK, Ostrzeżenia: ${parsed.validWarnings ? 'TAK' : 'NIE'}, Sposób użycia: ${parsed.validUsage ? 'TAK' : 'NIE'}, CLP: ${parsed.validPictograms.join(',') || 'brak'}, Czytelność tabeli: ${parsed.ocrDiagnostics.dosageTableLegibility || 'N/A'}).`);
+                    onLog(`[VISION BACK-PACK OCR SUKCES] (${parsed.ocrDiagnostics?.modelUsed || 'gemini-3.8-flash'}) Odczytano dane z tylnej etykiety${label} (Skład/INCI: TAK, Ostrzeżenia: ${parsed.validWarnings ? 'TAK' : 'NIE'}, Sposób użycia: ${parsed.validUsage ? 'TAK' : 'NIE'}, CLP: ${parsed.validPictograms.join(',') || 'brak'}, Czytelność tabeli: ${parsed.ocrDiagnostics.dosageTableLegibility || 'N/A'}).`);
                     return {
                         found: true,
                         inci: parsed.validInci,
@@ -1709,7 +2207,7 @@ async function extractInciFromBackPack(imageUrlOrCandidates, ean = null, onLog =
                     };
                 }
 
-                if ((parsed.validWarnings || parsed.validUsage || parsed.validPictograms.length > 0 || parsed.ocrDiagnostics.ocrQualityWarning) && !bestPartialResult) {
+                if ((parsed.validWarnings || parsed.validUsage || parsed.validPictograms.length > 0 || parsed.ocrDiagnostics.ocrQualityWarning || Object.keys(parsed.pimFeatures).length > 0) && !bestPartialResult) {
                     onLog(`[VISION BACK-PACK OCR INFO] Odczytano częściowe dane z kontretykiety${label} (brak pełnego INCI na tym ujęciu).`);
                     bestPartialResult = {
                         found: true,
@@ -1752,6 +2250,8 @@ module.exports = {
     evaluateBackPackEscalationReasons,
     buildBackPackParsedOutput,
     mergeProEscalationResult,
+    convertRecoveryResultToBackPackShape,
+    mergeMultiSideParsedResults,
     sanitizeVisionFrontText,
     sanitizeVisionOfficialName,
     FRONT_VISION_PROMPT,

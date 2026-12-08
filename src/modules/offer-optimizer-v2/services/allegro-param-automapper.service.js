@@ -1260,7 +1260,7 @@ function mapPackagingFeaturesToAllegroSchema({
                 resolvedValue = eanVal;
             }
         } else if (normParamName === 'kod producenta') {
-            const mpn = String(hintFeatures['Kod producenta'] || hintFeatures['MPN'] || product?.sku || product?.ean || '').trim();
+            const mpn = String(passport.manufacturerRefCode || hintFeatures['Kod producenta'] || hintFeatures['MPN'] || product?.sku || product?.ean || '').trim();
             if (mpn) resolvedValue = mpn;
         } else if (String(param.id) === '248811' || normParamName === 'marka') {
             if (rawBrand) {

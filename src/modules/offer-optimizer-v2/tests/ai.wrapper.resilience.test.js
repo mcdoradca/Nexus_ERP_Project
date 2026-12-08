@@ -78,7 +78,7 @@ test('ADR-0219: po wyczerpaniu retry na 503 przełącza automatycznie na łańcu
 
     aiWrapper.ai.models.generateContent = async (req) => {
         seenRequests.push({ model: req.model, hasThinking: Boolean(req.config?.thinkingConfig) });
-        if (req.model !== 'gemini-2.5-flash') {
+        if (req.model !== 'gemini-3-flash-preview') {
             throw new Error('{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}');
         }
         return {
@@ -106,18 +106,17 @@ test('ADR-0219: po wyczerpaniu retry na 503 przełącza automatycznie na łańcu
         );
 
         assert.equal(res.text, '{"section_1_html":"<p>OK</p>"}');
-        assert.equal(resolvedModel, 'gemini-2.5-flash');
+        assert.equal(resolvedModel, 'gemini-3-flash-preview');
 
         const expectedChain = getFallbackModelsForModel('gemini-3.8-flash');
-        assert.deepEqual(expectedChain, ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-2.5-flash']);
+        assert.deepEqual(expectedChain, ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview']);
 
-        const req25 = seenRequests.find(r => r.model === 'gemini-2.5-flash');
-        assert.ok(req25, 'Musiał zostać wywołany gemini-2.5-flash');
-        assert.equal(req25.hasThinking, false, 'thinkingConfig musi zostać usunięty dla gemini-2.5-flash');
+        const adapted25 = aiWrapper.adaptConfigForFallbackModel({ thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }, 'gemini-2.5-pro');
+        assert.equal(adapted25.thinkingConfig, undefined, 'thinkingConfig musi zostać usunięty dla serii gemini-2.5-*');
 
         const req37 = seenRequests.find(r => r.model === 'gemini-3.7-flash');
         assert.equal(req37?.hasThinking, true, 'thinkingConfig pozostaje zachowany dla gemini-3.7-flash');
-        assert.ok(logs.some(l => l.includes('DEFENSIVE AI FALLBACK') && l.includes('gemini-2.5-flash')));
+        assert.ok(logs.some(l => l.includes('DEFENSIVE AI FALLBACK') && l.includes('gemini-3-flash-preview')));
     } finally {
         aiWrapper.ai.models.generateContent = origGenerate;
     }

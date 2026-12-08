@@ -39,6 +39,8 @@ const PACKAGING_BACK_SYNC_KEYS = Object.freeze([
     'PAO (Etykieta)',
     'UFI (Etykieta)',
     'Kod EAN (Etykieta)',
+    'Kod producenta (Etykieta)',
+    'Nuty zapachowe (Etykieta)',
     'Opakowanie (Etykieta)',
     'Materiał opakowania (Etykieta)',
     'Kraj pochodzenia',
@@ -410,6 +412,8 @@ function resolveUnifiedPackagingPassport(features = {}, context = {}) {
         const paoLabel = pickFirst(f, ['PAO (Etykieta)', 'PAO (Front)']);
         const ufiLabel = pickFirst(f, ['UFI (Etykieta)', 'UFI (Front)']);
         const eanLabel = pickFirst(f, ['Kod EAN (Etykieta)', 'Kod EAN (Front)']);
+        const mfgRefLabel = pickFirst(f, ['Kod producenta (Etykieta)', 'Kod producenta (Front)']);
+        const olfactoryLabel = pickFirst(f, ['Nuty zapachowe (Etykieta)', 'Nuty zapachowe (Front)']);
         const mfgNameLabel = pickFirst(f, ['Producent', 'Producent (Front)']);
         const mfgAddrLabel = pickFirst(f, ['Adres producenta / Kontakt (Etykieta)', 'Adres producenta / Kontakt (Front)']);
         const inciLabel = pickFirst(f, ['Skład/INCI', 'Skład/INCI (Front)']);
@@ -419,9 +423,9 @@ function resolveUnifiedPackagingPassport(features = {}, context = {}) {
         const evidenceSources = [];
         for (const candidate of [
             brandLabel, lineLabel, variantLabel, capLabel, weightLabel, formatLabel,
-            formLabel, dispenserLabel, packagingLabel, countryLabel, scentLabel,
+            formLabel, dispenserLabel, packagingLabel, packagingMaterialLabel, countryLabel, scentLabel, olfactoryLabel,
             usageAreaLabel, skinHairLabel, effectsLabel, heroLabel, freeFromLabel,
-            veganLabel, yieldLabel, washesLabel, piecesLabel, inciLabel, warningsLabel
+            veganLabel, yieldLabel, washesLabel, piecesLabel, eanLabel, mfgRefLabel, inciLabel, warningsLabel
         ]) {
             if (candidate.sourceKey) evidenceSources.push(candidate.sourceKey);
         }
@@ -464,6 +468,8 @@ function resolveUnifiedPackagingPassport(features = {}, context = {}) {
             pao: paoLabel.value,
             ufi: ufiLabel.value,
             ean: eanLabel.value,
+            manufacturerRefCode: mfgRefLabel.value,
+            olfactoryNotes: olfactoryLabel.value,
             manufacturerName: mfgNameLabel.value,
             manufacturerAddress: mfgAddrLabel.value,
             inci: inciLabel.value,

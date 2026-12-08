@@ -910,6 +910,8 @@ const FRONT_SCAN_PROTECTED_BACK_KEYS_FE = new Set([
     'PAO (Etykieta)',
     'UFI (Etykieta)',
     'Kod EAN (Etykieta)',
+    'Kod producenta (Etykieta)',
+    'Nuty zapachowe (Etykieta)',
     'Materiał opakowania (Etykieta)',
     'Adres producenta / Kontakt (Etykieta)',
     'Certyfikaty (Etykieta)',
