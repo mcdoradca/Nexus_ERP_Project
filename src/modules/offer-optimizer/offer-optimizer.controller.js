@@ -4,6 +4,7 @@ const AiService = require('./ai.service');
 const AllegroService = require('./allegro.service');
 const BaseLinkerService = require('./baselinker.service');
 const EanPipelineService = require('./ean.pipeline.service');
+const offerEvidenceService = require('./offer-evidence.service');
 const knowledgeRagService = require('./knowledge.rag.service');
 const socketService = require('../../core/socket');
 const prisma = require('../../core/prisma');
@@ -3102,6 +3103,60 @@ const exportAllegroContent = async (req, res) => {
     }
 };
 
+const getEvidenceMetadata = async (req, res) => {
+    try {
+        const meta = await offerEvidenceService.resolveMetadata({
+            prisma,
+            workspaceId: req.workspaceId
+        });
+        return res.status(200).json(meta);
+    } catch (error) {
+        console.error('[OfferEvidence] Błąd pobierania metadanych:', error);
+        return res.status(500).json({ error: error.message || 'Nie udało się pobrać konfiguracji śladu dowodowego.' });
+    }
+};
+
+const startOfferEvidence = async (req, res) => {
+    try {
+        const started = offerEvidenceService.startEvidenceJob({
+            prisma,
+            workspaceId: req.workspaceId,
+            userId: req.user?.id || null,
+            options: req.body || {}
+        });
+        return res.status(202).json(started);
+    } catch (error) {
+        console.error('[OfferEvidence] Błąd uruchomienia zlecenia:', error);
+        return res.status(400).json({ error: error.message || 'Nie udało się uruchomić pobierania śladu dowodowego.' });
+    }
+};
+
+const getOfferEvidenceStatus = (req, res) => {
+    try {
+        const state = offerEvidenceService.getEvidenceJobStatus(req.params.jobId, req.workspaceId);
+        if (!state) {
+            return res.status(404).json({ error: 'Nie znaleziono zlecenia śladu dowodowego dla tego klienta.' });
+        }
+        return res.status(200).json(state);
+    } catch (error) {
+        console.error('[OfferEvidence] Błąd odczytu statusu:', error);
+        return res.status(500).json({ error: error.message || 'Błąd odczytu statusu śladu dowodowego.' });
+    }
+};
+
+const cancelOfferEvidence = (req, res) => {
+    try {
+        const result = offerEvidenceService.cancelEvidenceJob(req.params.jobId, req.workspaceId);
+        if (!result) {
+            return res.status(404).json({ error: 'Nie znaleziono zlecenia śladu dowodowego do zatrzymania.' });
+        }
+        return res.status(200).json(result);
+    } catch (error) {
+        console.error('[OfferEvidence] Błąd zatrzymywania zlecenia:', error);
+        return res.status(500).json({ error: error.message || 'Błąd zatrzymywania zlecenia śladu dowodowego.' });
+    }
+};
+
 module.exports = {
     startOptimization,
     checkStatus,
@@ -3125,5 +3180,9 @@ module.exports = {
     validateAllegroParamsExport,
     exportAllegroParams,
     validateAllegroContentExport,
-    exportAllegroContent
+    exportAllegroContent,
+    getEvidenceMetadata,
+    startOfferEvidence,
+    getOfferEvidenceStatus,
+    cancelOfferEvidence
 };

@@ -203,6 +203,81 @@ class BaseLinkerService {
         return await callBaseLinkerApi('getInventories', {}, 3, 1000, context);
     }
 
+    /**
+     * Pobiera stronę listy produktów w katalogu BaseLinkera (getInventoryProductsList).
+     * Zwraca mapę produktów oraz znormalizowaną tablicę pozycji do inspekcji historii zmian.
+     */
+    static async getInventoryProductsList(inventoryId, { page = 1, filterId = null, filterEan = null, filterSku = null } = {}, context = {}) {
+        const parsedInventoryId = parseInt(inventoryId, 10);
+        if (!Number.isFinite(parsedInventoryId) || parsedInventoryId <= 0) {
+            throw new Error('BaseLinker getInventoryProductsList wymaga dodatniego inventory_id.');
+        }
+
+        const payload = {
+            inventory_id: parsedInventoryId,
+            page: Math.max(1, parseInt(page, 10) || 1)
+        };
+        if (filterId !== null && filterId !== undefined && String(filterId).trim() !== '') {
+            payload.filter_id = parseInt(filterId, 10);
+        }
+        if (filterEan) payload.filter_ean = String(filterEan).trim();
+        if (filterSku) payload.filter_sku = String(filterSku).trim();
+
+        const res = await this.rawCall('getInventoryProductsList', payload, context);
+        const productsMap = (res && res.products && typeof res.products === 'object') ? res.products : {};
+        const productsList = Object.entries(productsMap).map(([id, prod]) => ({
+            productId: String(id),
+            ean: prod?.ean ? String(prod.ean).trim() : '',
+            sku: prod?.sku ? String(prod.sku).trim() : '',
+            name: prod?.name ? String(prod.name).trim() : ''
+        }));
+
+        return { productsMap, productsList };
+    }
+
+    /**
+     * Pobiera oficjalną historię zmian na produkcie z katalogu BaseLinkera (`getInventoryProductLogs`).
+     * Obsługuje parametry: `product_id`, `date_from`, `date_to`, `log_type` (1..10), `sort`, `page`.
+     */
+    static async getInventoryProductLogs(productId, { dateFrom = null, dateTo = null, logTypes = null, sort = 'DESC', page = 1 } = {}, context = {}) {
+        const parsedProductId = parseInt(productId, 10);
+        if (!Number.isFinite(parsedProductId) || parsedProductId <= 0) {
+            throw new Error('BaseLinker getInventoryProductLogs wymaga dodatniego product_id.');
+        }
+
+        const payload = {
+            product_id: parsedProductId,
+            sort: String(sort || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC',
+            page: Math.max(1, parseInt(page, 10) || 1)
+        };
+
+        const fromSec = Number(dateFrom);
+        if (Number.isFinite(fromSec) && fromSec > 0) {
+            payload.date_from = Math.floor(fromSec);
+        }
+        const toSec = Number(dateTo);
+        if (Number.isFinite(toSec) && toSec > 0) {
+            payload.date_to = Math.floor(toSec);
+        }
+
+        if (Array.isArray(logTypes) && logTypes.length > 0) {
+            const validTypes = logTypes
+                .map(t => parseInt(t, 10))
+                .filter(t => Number.isFinite(t) && t >= 1 && t <= 10);
+            if (validTypes.length > 0) {
+                payload.log_type = validTypes;
+            }
+        } else if (logTypes !== null && logTypes !== undefined && logTypes !== '') {
+            const singleType = parseInt(logTypes, 10);
+            if (Number.isFinite(singleType) && singleType >= 1 && singleType <= 10) {
+                payload.log_type = singleType;
+            }
+        }
+
+        const res = await this.rawCall('getInventoryProductLogs', payload, context);
+        return Array.isArray(res?.logs) ? res.logs : [];
+    }
+
     // --- ETAP 4: Analityka i Sprzedaż Historyczna ---
     static async getRecentSalesForEan(ean, days = 30, context = {}) {
         if (!ean) return 0;

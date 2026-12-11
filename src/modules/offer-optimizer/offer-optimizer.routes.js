@@ -47,4 +47,10 @@ router.delete('/knowledge/:title', controller.deleteKnowledgeDocument);
 // Narzędzia
 router.post('/italian-frame', upload.single('image'), controller.generateItalianFrame);
 
+// Ślad dowodowy zmian na ofertach / produktach (BaseLinker API + Allegro REST API + Nexus Audit)
+router.get('/evidence/meta', controller.getEvidenceMetadata);
+router.post('/evidence/start', express.json({ limit: '2mb' }), controller.startOfferEvidence);
+router.get('/evidence/status/:jobId', controller.getOfferEvidenceStatus);
+router.post('/evidence/cancel/:jobId', controller.cancelOfferEvidence);
+
 module.exports = router;

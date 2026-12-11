@@ -1441,6 +1441,45 @@ function inspectTokenClaims(token) {
 /**
  * Weryfikuje czy aktualny token (dla wybranego lub domyślnego konta) jest tokenem sprzedawcy i posiada uprawnienia zapisu ofert.
  */
+async function ensureSellerReadToken(accountId = null, injectedPrisma = prisma, workspaceId = null) {
+    const cleanWsId = workspaceId ? String(workspaceId).trim() : null;
+    const resolved = await resolveAccountIdOrDefault(accountId, injectedPrisma, cleanWsId);
+    if (cleanWsId && !resolved.account) {
+        const err = new Error('Brak podłączonego konta sprzedawcy Allegro dla wybranego klienta. Przejdź do Panelu Administracyjnego -> Integracje API i dodaj konto.');
+        err.statusCode = 401;
+        err.code = 'ALLEGRO_USER_AUTH_REQUIRED';
+        throw err;
+    }
+
+    const token = await getAllegroToken(false, resolved.accountId, injectedPrisma, cleanWsId);
+    const claims = inspectTokenClaims(token);
+    if (!claims.isUserToken) {
+        const err = new Error('Brak autoryzacji konta sprzedawcy Allegro (użyto wyłącznie tokena aplikacyjnego). Przeprowadź logowanie Device Flow w Ustawieniach Integracji.');
+        err.statusCode = 401;
+        err.code = 'ALLEGRO_USER_AUTH_REQUIRED';
+        throw err;
+    }
+
+    if (!claims.scopes.includes('allegro:api:sale:offers:read')) {
+        const err = new Error('Token Allegro nie posiada wymaganego uprawnienia odczytu ofert (allegro:api:sale:offers:read).');
+        err.statusCode = 403;
+        err.code = 'ALLEGRO_MISSING_SCOPES';
+        err.missingScopes = ['allegro:api:sale:offers:read'];
+        throw err;
+    }
+
+    const effAccountId = resolved.accountId || claims.userName || null;
+    const accountLabel = resolved.account?.label || (effAccountId ? `Konto #${effAccountId}` : 'Konto Domyślne');
+    return {
+        token,
+        claims,
+        accountId: effAccountId,
+        accountLabel,
+        integrationAccountId: resolved.account?.integrationAccountId || null,
+        workspaceId: cleanWsId
+    };
+}
+
 async function ensureSellerWriteToken(accountId = null, injectedPrisma = prisma, workspaceId = null) {
     const cleanWsId = workspaceId ? String(workspaceId).trim() : null;
     const resolved = await resolveAccountIdOrDefault(accountId, injectedPrisma, cleanWsId);
@@ -2150,6 +2189,142 @@ async function patchProductOffer(offerId, patchBody, { pollMaxAttempts = 12, pol
     }
 }
 
+/**
+ * Pobiera dziennik zdarzeń na ofertach Allegro (`GET /sale/offer-events`, retencja Allegro: ostatnie 24h).
+ */
+async function fetchOfferEvents({
+    accountId = null,
+    workspaceId = null,
+    types = ['OFFER_ACTIVATED', 'OFFER_ENDED', 'OFFER_CHANGED', 'OFFER_ARCHIVED'],
+    maxPages = 5
+} = {}) {
+    const { token, accountId: resolvedAccountId, accountLabel } = await ensureSellerReadToken(accountId, prisma, workspaceId);
+    const headers = buildAllegroHeaders(token);
+    const events = [];
+    let fromEventId = null;
+
+    for (let page = 0; page < maxPages; page++) {
+        const params = new URLSearchParams({ limit: '1000' });
+        if (Array.isArray(types) && types.length > 0) {
+            for (const t of types) {
+                if (t) params.append('type', String(t).trim());
+            }
+        }
+        if (fromEventId) {
+            params.set('from', String(fromEventId));
+        }
+
+        const res = await apiClient.get(`https://api.allegro.pl/sale/offer-events?${params.toString()}`, {
+            headers,
+            _allegroAccountId: resolvedAccountId,
+            _allegroWorkspaceId: workspaceId || null,
+            timeout: 15000
+        });
+        const batch = Array.isArray(res.data?.offerEvents) ? res.data.offerEvents : [];
+        if (batch.length === 0) break;
+
+        for (const ev of batch) {
+            if (!ev || !ev.id) continue;
+            events.push({
+                id: String(ev.id),
+                occurredAt: ev.occurredAt || null,
+                type: ev.type ? String(ev.type) : 'OFFER_CHANGED',
+                offerId: ev.offer?.id ? String(ev.offer.id) : '',
+                externalId: ev.offer?.external?.id ? String(ev.offer.external.id) : null
+            });
+        }
+
+        if (batch.length < 1000) break;
+        const lastId = batch[batch.length - 1]?.id;
+        if (!lastId || String(lastId) === String(fromEventId)) break;
+        fromEventId = String(lastId);
+    }
+
+    return {
+        accountId: resolvedAccountId,
+        accountLabel,
+        events
+    };
+}
+
+/**
+ * Pobiera historyczne daty wystawienia / wznowienia oraz zakończenia ofert z `GET /sale/offers`
+ * (`publication.startedAt`, `publication.endedAt`) w podanym przedziale czasowym.
+ */
+async function fetchOffersPublicationHistory({
+    accountId = null,
+    workspaceId = null,
+    dateFromMs = null,
+    dateToMs = null,
+    maxPages = 10
+} = {}) {
+    const { token, accountId: resolvedAccountId, accountLabel } = await ensureSellerReadToken(accountId, prisma, workspaceId);
+    const headers = buildAllegroHeaders(token);
+    const entries = [];
+    let totalOffersScanned = 0;
+
+    for (let page = 0; page < maxPages; page++) {
+        const offset = page * 1000;
+        const params = new URLSearchParams({ limit: '1000', offset: String(offset) });
+        const res = await apiClient.get(`https://api.allegro.pl/sale/offers?${params.toString()}`, {
+            headers,
+            _allegroAccountId: resolvedAccountId,
+            _allegroWorkspaceId: workspaceId || null,
+            timeout: 20000
+        });
+        const batch = Array.isArray(res.data?.offers) ? res.data.offers : [];
+        if (batch.length === 0) break;
+        totalOffersScanned += batch.length;
+
+        for (const o of batch) {
+            if (!o || !o.id) continue;
+            const startedAt = o.publication?.startedAt || null;
+            const endedAt = o.publication?.endedAt || null;
+            const status = o.publication?.status || 'UNKNOWN';
+            const externalId = o.external?.id ? String(o.external.id) : null;
+
+            const inRange = (isoStr) => {
+                if (!isoStr) return false;
+                const ms = new Date(isoStr).getTime();
+                if (!Number.isFinite(ms)) return false;
+                if (Number.isFinite(dateFromMs) && ms < dateFromMs) return false;
+                if (Number.isFinite(dateToMs) && ms > dateToMs) return false;
+                return true;
+            };
+
+            if (inRange(startedAt)) {
+                entries.push({
+                    offerId: String(o.id),
+                    name: o.name || '',
+                    externalId,
+                    status,
+                    occurredAt: startedAt,
+                    eventType: 'OFFER_PUBLISHED_OR_RESUMED'
+                });
+            }
+            if (inRange(endedAt)) {
+                entries.push({
+                    offerId: String(o.id),
+                    name: o.name || '',
+                    externalId,
+                    status,
+                    occurredAt: endedAt,
+                    eventType: 'OFFER_ENDED_PUBLICATION'
+                });
+            }
+        }
+
+        if (batch.length < 1000) break;
+    }
+
+    return {
+        accountId: resolvedAccountId,
+        accountLabel,
+        totalOffersScanned,
+        entries
+    };
+}
+
 module.exports = {
     ALLEGRO_VAULT_KEY,
     ALLEGRO_COMPOSITION_UNSUPPORTED_KEY,
@@ -2164,6 +2339,7 @@ module.exports = {
     removeAllegroAccount,
     getAllegroToken,
     inspectTokenClaims,
+    ensureSellerReadToken,
     ensureSellerWriteToken,
     getOfferImages,
     getFullOfferData,
@@ -2175,6 +2351,8 @@ module.exports = {
     getCatalogProductInfoByEan,
     getProductParametersByEan,
     findSellerOffersForProduct,
+    fetchOfferEvents,
+    fetchOffersPublicationHistory,
     getOfferAndCatalogForParams,
     parseIngredientsWithAllegro,
     evaluateParsedIngredientsResponse,

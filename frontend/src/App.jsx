@@ -1766,6 +1766,8 @@ function App() {
               key={activeWorkspaceId || 'default'}
               products={products} 
               currentUser={currentUser} 
+              token={token}
+              activeWorkspace={activeWorkspace}
               fetchAppGlobalData={fetchData}
               setIsNewBrandModalOpen={setIsNewBrandModalOpen} 
               onOpenUnifiedPipeline={(id) => {

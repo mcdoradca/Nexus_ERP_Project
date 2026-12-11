@@ -1,19 +1,22 @@
 import React, { useState } from 'react';
 import axios from 'axios';
-import { Target, Plus, Cloud, CloudLightning, ArrowRight, Search, Filter, Scan, Calculator, TrendingUp } from 'lucide-react';
+import { Target, Plus, Cloud, CloudLightning, ArrowRight, Search, Filter, Scan, Calculator, TrendingUp, History } from 'lucide-react';
 
 import PricingCalculatorDrawer from './PricingCalculatorDrawer';
 import AnalyticsForecastModal from './AnalyticsForecastModal';
+import { OfferActivityEvidenceModal } from './OfferOptimizer/OfferActivityEvidenceModal';
 
 const ProductsView = ({
   products,
   currentUser,
   setIsNewBrandModalOpen,
   onOpenUnifiedPipeline,
-  
+  token,
+  activeWorkspace,
   fetchAppGlobalData
 }) => {
   const isAdmin = currentUser?.role === 'ADMIN';
+  const [isEvidenceModalOpen, setIsEvidenceModalOpen] = useState(false);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('ALL');
@@ -164,6 +167,9 @@ const ProductsView = ({
           {isAdmin && (
             <>
 
+              <button onClick={() => setIsEvidenceModalOpen(true)} className="px-3 py-1.5 bg-white border border-slate-200 text-slate-700 rounded-md text-xs font-medium hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 shadow-sm flex items-center transition-all" title="Pobierz raport śladu dowodowego operacji na produktach i ofertach (BaseLinker / Allegro / Nexus)">
+                <History className="w-3.5 h-3.5 mr-1.5 text-indigo-600" /> Ślad Dowodowy
+              </button>
               <button onClick={() => setIsNewBrandModalOpen(true)} className="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 rounded-md text-xs font-medium hover:bg-slate-50 hover:text-slate-900 shadow-sm flex items-center transition-all">
                 <Target className="w-3.5 h-3.5 mr-1.5 text-indigo-500" /> Marka
               </button>
@@ -379,6 +385,7 @@ const ProductsView = ({
 
       <PricingCalculatorDrawer isOpen={!!pricingProduct} onClose={() => setPricingProduct(null)} product={pricingProduct} token={localStorage.getItem('aps_token')} onProductUpdated={handleProductUpdated} />
       <AnalyticsForecastModal isOpen={!!forecastProduct} onClose={() => setForecastProduct(null)} product={forecastProduct} token={localStorage.getItem('aps_token')} />
+      <OfferActivityEvidenceModal isOpen={isEvidenceModalOpen} onClose={() => setIsEvidenceModalOpen(false)} token={token} activeWorkspace={activeWorkspace} />
     </div>
   );
 };
